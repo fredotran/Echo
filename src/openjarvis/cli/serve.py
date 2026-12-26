@@ -164,17 +164,18 @@ def _resolve_server_model(
 
     CLI ``--model`` remains authoritative. For config-driven startup, prefer the
     configured server/default model only when the active engine can actually
-    serve it; otherwise use ``intelligence.fallback_model`` or the first
+    serve it; otherwise use ``intelligence.fallback_chain`` or the first
     reachable model. This prevents MLX-preferred configs from hiding a healthy
     Ollama fallback behind an empty/incorrect model map.
     """
     if requested_model:
         return requested_model
 
+    intel = getattr(config, "intelligence", None)
     candidates = [
         getattr(config.server, "model", ""),
-        getattr(config.intelligence, "default_model", ""),
-        getattr(config.intelligence, "fallback_model", ""),
+        getattr(intel, "default_model", ""),
+        *getattr(intel, "fallback_chain", []),
     ]
     available = _unique_model_ids(
         _safe_list_models(engine) + list(all_models.get(engine_name, []))

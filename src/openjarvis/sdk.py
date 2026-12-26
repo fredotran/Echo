@@ -429,16 +429,30 @@ class Jarvis:
 
     def _resolve_model(self, query: str) -> Optional[str]:
         """Resolve model using config fallback chain."""
-        if self._config.intelligence.default_model:
-            return self._config.intelligence.default_model
-        # Try first available from engine
+        intel = self._config.intelligence
+        candidates = [intel.default_model, *intel.fallback_chain]
         try:
-            models = self._engine.list_models()
-            if models:
-                return models[0]
+            listed = self._engine.list_models()
+            available = (
+                [listed]
+                if isinstance(listed, str)
+                else [m for m in (listed or []) if m]
+            )
         except Exception as exc:
             logger.warning("Failed to list models from engine: %s", exc)
-        return self._config.intelligence.fallback_model or None
+            available = []
+        if available:
+            for candidate in candidates:
+                if candidate and candidate in available:
+                    return candidate
+            if intel.default_model:
+                return intel.default_model
+            return available[0]
+        if intel.default_model:
+            return intel.default_model
+        if intel.fallback_chain:
+            return intel.fallback_chain[0]
+        return None
 
     def _run_agent(
         self,

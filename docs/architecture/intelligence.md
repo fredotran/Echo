@@ -132,6 +132,7 @@ class IntelligenceConfig:
 
     default_model: str = ""       # Primary model key (e.g., "qwen3:8b")
     fallback_model: str = ""      # Fallback when default is unavailable
+    fallback_models: List[str]    # Ordered fallbacks; fallback_model appended last
     model_path: str = ""          # Local weights (HF repo, GGUF file, etc.)
     checkpoint_path: str = ""     # Checkpoint/adapter path (e.g., LoRA)
     quantization: str = "none"    # none, fp8, int8, int4, gguf_q4, gguf_q8
@@ -152,6 +153,7 @@ class IntelligenceConfig:
 |-------|------|---------|-------------|
 | `default_model` | `str` | `""` | Primary model registry key. Resolved at startup; overrides any engine default. |
 | `fallback_model` | `str` | `""` | Used when the default model is not available on any running engine. |
+| `fallback_models` | `List[str]` | `[]` | Ordered fallback candidates tried when `default_model` is unavailable; `fallback_model` is appended after them. Exposed as `fallback_chain`. |
 | `model_path` | `str` | `""` | Path or HuggingFace repo ID for local weights (e.g., `"./models/qwen3-8b.gguf"` or `"Qwen/Qwen3-8B"`). |
 | `checkpoint_path` | `str` | `""` | Path to a fine-tuned checkpoint or LoRA adapter directory. |
 | `quantization` | `str` | `"none"` | Quantization format. Accepted values: `none`, `fp8`, `int8`, `int4`, `gguf_q4`, `gguf_q8`. |

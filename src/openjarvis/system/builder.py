@@ -411,15 +411,33 @@ class SystemBuilder:
     def _resolve_model(self, config: JarvisConfig, engine: InferenceEngine) -> str:
         if self._model:
             return self._model
-        if config.intelligence.default_model:
-            return config.intelligence.default_model
+        intel = config.intelligence
+        candidates = [intel.default_model, *intel.fallback_chain]
         try:
-            models = engine.list_models()
-            if models:
-                return models[0]
+            listed = engine.list_models()
+            available = (
+                [listed]
+                if isinstance(listed, str)
+                else [m for m in (listed or []) if m]
+            )
         except Exception as exc:
             logger.warning("Failed to list models from engine: %s", exc)
-        return config.intelligence.fallback_model or ""
+            available = []
+        if available:
+            for candidate in candidates:
+                if candidate and candidate in available:
+                    return candidate
+            # Nothing configured is servable: keep an explicitly configured
+            # default so the failure surfaces at call time instead of silently
+            # substituting an arbitrary engine model.
+            if intel.default_model:
+                return intel.default_model
+            return available[0]
+        if intel.default_model:
+            return intel.default_model
+        if intel.fallback_chain:
+            return intel.fallback_chain[0]
+        return ""
 
     def _setup_telemetry(self, config, bus):
         try:

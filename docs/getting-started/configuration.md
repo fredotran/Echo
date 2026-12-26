@@ -157,6 +157,7 @@ Controls which model is used, its weight paths, quantization, and the default sa
 [intelligence]
 default_model = ""
 fallback_model = ""
+# fallback_models = []
 # model_path = ""
 # checkpoint_path = ""
 # quantization = "none"
@@ -176,6 +177,7 @@ max_tokens = 1024
 |-------|------|---------|-------------|
 | `default_model` | string | `""` | Preferred model identifier (e.g., `qwen3:8b`). When empty, the router policy selects the model dynamically. |
 | `fallback_model` | string | `""` | Model to use if the default is unavailable. |
+| `fallback_models` | list[string] | `[]` | Ordered fallback candidates tried when `default_model` is unavailable on the active engine; `fallback_model` is appended last. |
 | `model_path` | string | `""` | Path or HuggingFace repo ID for local weights (e.g., `"./models/qwen3-8b.gguf"` or `"Qwen/Qwen3-8B"`). |
 | `checkpoint_path` | string | `""` | Path to a fine-tuned checkpoint or LoRA adapter directory. |
 | `quantization` | string | `"none"` | Quantization format. Accepted values: `none`, `fp8`, `int8`, `int4`, `gguf_q4`, `gguf_q8`. |

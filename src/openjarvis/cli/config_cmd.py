@@ -130,8 +130,8 @@ def _show_loaded_config(console: Console, config_path: Path, as_json: bool) -> N
             console.print(
                 f"  Default Model: [cyan]{config.intelligence.default_model}[/cyan]"
             )
-            fallback = config.intelligence.fallback_model or "N/A"
-            console.print(f"  Fallback Model: [cyan]{fallback}[/cyan]")
+            fallback = ", ".join(config.intelligence.fallback_chain) or "N/A"
+            console.print(f"  Fallback Models: [cyan]{fallback}[/cyan]")
             console.print(
                 f"  Temperature: [cyan]{config.intelligence.temperature}[/cyan]"
             )

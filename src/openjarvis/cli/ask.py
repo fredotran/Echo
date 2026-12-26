@@ -1034,7 +1034,7 @@ def ask(
 
                 ensure_registered()
                 configured_default = config.intelligence.default_model
-                configured_fallback = config.intelligence.fallback_model
+                configured_fallbacks = config.intelligence.fallback_chain
                 engine_models = all_models.get(engine_name, [])
                 available_models = set(engine_models)
                 # A configured fallback may belong to another engine.
@@ -1045,7 +1045,7 @@ def ask(
                             for m in [
                                 configured_default,
                                 *engine_models,
-                                configured_fallback,
+                                *configured_fallbacks,
                             ]
                             if m and m in available_models
                         ]
@@ -1059,10 +1059,13 @@ def ask(
                         if configured_default in available_models
                         else candidates[0]
                     )
-                    fallback_model = (
-                        configured_fallback
-                        if configured_fallback in available_models
-                        else candidates[0]
+                    fallback_model = next(
+                        (
+                            m
+                            for m in configured_fallbacks
+                            if m in available_models
+                        ),
+                        candidates[0],
                     )
                     policy = RouterPolicyRegistry.create(
                         effective_router_policy,
@@ -1097,7 +1100,7 @@ def ask(
         if engine_models:
             model_name = engine_models[0]
     if not model_name:
-        model_name = config.intelligence.fallback_model
+        model_name = next(iter(config.intelligence.fallback_chain), "")
     if not model_name:
         console.print("[red]No model available on engine.[/red]")
         sys.exit(1)

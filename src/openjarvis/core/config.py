@@ -2405,6 +2405,7 @@ host = "http://localhost:8080"
 [intelligence]
 default_model = "{model}"{model_comment}
 fallback_model = ""
+# fallback_models = []          # Ordered fallbacks tried when default_model is unavailable
 # model_path = ""              # Local weights (HF repo, GGUF file, etc.)
 # checkpoint_path = ""         # Checkpoint/adapter path
 # quantization = "none"        # none, fp8, int8, int4, gguf_q4, gguf_q8

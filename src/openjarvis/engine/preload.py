@@ -82,12 +82,13 @@ def warm_configured_llm(config: Any, keep_alive: str) -> Optional[str]:
     if engine != "ollama":
         return None
     intelligence = getattr(config, "intelligence", None)
-    model = (
-        getattr(intelligence, "model_chat", "") or ""
-    ).strip() or (getattr(intelligence, "default_model", "") or "").strip()
-    if not model:
-        return None
+    candidates = [
+        (getattr(intelligence, "model_chat", "") or "").strip(),
+        (getattr(intelligence, "default_model", "") or "").strip(),
+        *getattr(intelligence, "fallback_chain", []),
+    ]
     host = getattr(config.engine.ollama, "host", "") or "http://localhost:11434"
-    if warm_ollama_model(host, model, keep_alive):
-        return model
+    for model in dict.fromkeys(c for c in candidates if c):
+        if warm_ollama_model(host, model, keep_alive):
+            return model
     return None
