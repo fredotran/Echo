@@ -34,7 +34,9 @@ jarvis hydro --check    # verify mic / wake word / STT / TTS health
 
 Voice turns are handled by the configured channel agent — `orchestrator` in
 the Echo setup — so Hydro can use the same tools as `jarvis ask`: shell
-commands, file I/O, web search, memory, knowledge base, and more.
+commands, file I/O, web search, memory, knowledge base, and more. Full setup
+and tuning details live in the
+[Voice Assistant](../user-guide/voice-assistant.md) user guide.
 
 ## What Hydro can do
 
@@ -61,10 +63,11 @@ by the scheduler, `jarvis agents`, the HTTP API, or by voice through
 | **Coder** | `monitor_operative` | Code review / repository monitoring agent |
 | **Morning** | `morning_digest` | On-demand daily briefing (world news, weather — same sources as `[digest]`) |
 
-Ask Hydro e.g. *"demande à Sherlock de chercher …"*, *"quel est le statut de
-Wolf"*, or *"Morning, fais-moi le briefing"*. `managed_agent` supports
-`run` (send a task, tick in background) and `status` (state + latest
-findings).
+Ask Hydro e.g. *"ask Sherlock to look into …"*, *"what's Wolf's status"*,
+or *"Morning, run the briefing"*. `managed_agent` supports `run` (send a
+task, tick in background) and `status` (state + latest findings). See the
+[Voice Assistant](../user-guide/voice-assistant.md#delegating-to-managed-agents)
+user guide for details.
 
 ## Configuration map
 
