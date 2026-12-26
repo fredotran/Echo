@@ -42,11 +42,11 @@ def _make_backend(key, tmp_path):
         )
         return mod.FAISSMemory(db_path=str(tmp_path / "faiss"))
     elif key == "colbert":
-        mod = pytest.importorskip(
-            "openjarvis.tools.storage.colbert_backend",
-            exc_type=ImportError,
-        )
-        return mod.ColBERTMemory(db_path=str(tmp_path / "colbert"))
+        pytest.importorskip("colbert")
+        pytest.importorskip("torch")
+        from openjarvis.tools.storage.colbert_backend import ColBERTMemory
+
+        return ColBERTMemory(db_path=str(tmp_path / "colbert"))
     elif key == "hybrid":
         mod = pytest.importorskip(
             "openjarvis.tools.storage.hybrid",

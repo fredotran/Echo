@@ -7,30 +7,16 @@ no persistence across restarts.
 Requires the ``colbert-ai`` and ``torch`` packages::
 
     pip install colbert-ai torch
+
+Both are imported lazily at instantiation time so that merely importing
+this module (which the storage package does for backend registration) does
+not pull torch into unrelated processes such as the CLI.
 """
 
 from __future__ import annotations
 
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
-
-try:
-    import torch  # noqa: F401
-except ImportError as exc:
-    raise ImportError(
-        "PyTorch is required for the ColBERT memory backend. "
-        "Install it with:\n\n"
-        "    pip install torch\n"
-    ) from exc
-
-try:
-    from colbert.modeling.checkpoint import Checkpoint  # noqa: F401
-except ImportError as exc:
-    raise ImportError(
-        "The 'colbert-ai' package is required for the ColBERT "
-        "memory backend. Install it with:\n\n"
-        "    pip install colbert-ai\n"
-    ) from exc
 
 from openjarvis.core.events import EventType, get_event_bus
 from openjarvis.core.registry import MemoryRegistry
@@ -57,7 +43,31 @@ class ColBERTMemory(MemoryBackend):
         *,
         checkpoint: str = "colbert-ir/colbertv2.0",
         device: str = "cpu",
+        db_path: str | None = None,
     ) -> None:
+        # ``db_path`` is accepted for interface consistency with the other
+        # memory backends (the CLI passes it unconditionally) but ignored:
+        # this backend is purely in-memory.
+        # Heavy dependencies are validated here rather than at module level:
+        # importing torch eagerly would pull it (and numpy) into every
+        # `import openjarvis.cli`, even for users who never select colbert.
+        try:
+            import torch  # noqa: F401
+        except ImportError as exc:
+            raise ImportError(
+                "PyTorch is required for the ColBERT memory backend. "
+                "Install it with:\n\n"
+                "    pip install torch\n"
+            ) from exc
+        try:
+            import colbert  # noqa: F401
+        except ImportError as exc:
+            raise ImportError(
+                "The 'colbert-ai' package is required for the ColBERT "
+                "memory backend. Install it with:\n\n"
+                "    pip install colbert-ai\n"
+            ) from exc
+
         self._checkpoint_name = checkpoint
         self._device = device
 
