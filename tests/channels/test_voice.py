@@ -812,3 +812,91 @@ def test_warmup_failure_does_not_affect_listening(monkeypatch):
     assert handled.wait(timeout=5), "turn broken by a warmup failure"
     assert played.wait(timeout=5)
     channel.disconnect()
+
+
+def test_llm_warmup_runs_on_connect(monkeypatch):
+    """connect() must kick off the LLM preload in the background."""
+    channel, _, _, _, _ = _make_channel(monkeypatch)
+    warmed = threading.Event()
+    warm_mock = Mock(side_effect=lambda config, keep_alive: warmed.set() or None)
+    monkeypatch.setattr(
+        "openjarvis.engine.preload.warm_configured_llm", warm_mock
+    )
+
+    channel.connect()
+    try:
+        assert warmed.wait(timeout=5), "LLM warmup never ran"
+    finally:
+        channel.disconnect()
+
+
+def test_llm_warmup_disabled_by_config(monkeypatch):
+    channel, _, _, _, _ = _make_channel(monkeypatch, llm_warm=False)
+    warm_mock = Mock()
+    monkeypatch.setattr(
+        "openjarvis.engine.preload.warm_configured_llm", warm_mock
+    )
+
+    channel.connect()
+    assert channel.status() == ChannelStatus.CONNECTED
+    import time
+
+    time.sleep(0.3)
+    channel.disconnect()
+    warm_mock.assert_not_called()
+
+
+def test_llm_warmup_refreshes_until_stopped(monkeypatch):
+    """The keep-alive loop re-warms until the channel disconnects."""
+    channel, _, _, _, _ = _make_channel(monkeypatch)
+    calls = []
+
+    def fake_warm(config, keep_alive):
+        calls.append(keep_alive)
+        return "qwen3.5:9b"
+
+    monkeypatch.setattr(
+        "openjarvis.engine.preload.warm_configured_llm", fake_warm
+    )
+    # Shrink the refresh wait: fake the stop event so the first wait returns
+    # immediately (not stopped) and the second one ends the loop.
+    waits = []
+
+    class FakeEvent:
+        def wait(self, timeout):
+            waits.append(timeout)
+            return len(waits) > 1  # first pass: keep looping, then stop
+
+        def is_set(self):
+            return False
+
+    channel._stop_event = FakeEvent()
+    channel._warm_llm_loop()
+
+    assert len(calls) == 2  # initial warm + one refresh before the stop
+    assert all(value == "30m" for value in calls)
+
+
+def test_llm_warmup_negative_keep_alive_skips_refresh(monkeypatch):
+    """keep_alive=-1 means Ollama never unloads: one warm, no loop."""
+    channel, _, _, _, _ = _make_channel(monkeypatch, llm_keep_alive="-1")
+    calls = []
+
+    def fake_warm(config, keep_alive):
+        calls.append(keep_alive)
+        return "qwen3.5:9b"
+
+    monkeypatch.setattr(
+        "openjarvis.engine.preload.warm_configured_llm", fake_warm
+    )
+
+    class NeverEvent:
+        def wait(self, timeout):
+            raise AssertionError("refresh loop should never wait")
+
+        def is_set(self):
+            return False
+
+    channel._stop_event = NeverEvent()
+    channel._warm_llm_loop()
+    assert calls == ["-1"]

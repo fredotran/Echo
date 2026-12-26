@@ -103,6 +103,8 @@ acknowledgement_beep = true
 barge_in = true             # say the wake word mid-reply to interrupt it
 barge_in_ack = "Yes, sir?"  # spoken ack after a barge-in; "" to disable
 barge_in_timeout_seconds = 2.0  # max wait for your answer after the ack
+llm_warm = true             # preload the chat LLM while idle, keep it resident
+llm_keep_alive = "30m"      # Ollama unload delay; "-1" = never unload
 
 [speech]
 backend = "faster-whisper"

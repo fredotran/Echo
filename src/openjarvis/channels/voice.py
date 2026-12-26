@@ -403,6 +403,39 @@ class VoiceChannel(BaseChannel):
             name="voice-warmup-tts",
             daemon=True,
         ).start()
+        if self._voice_cfg.llm_warm:
+            threading.Thread(
+                target=self._warm_llm_loop,
+                name="voice-warmup-llm",
+                daemon=True,
+            ).start()
+
+    def _warm_llm_loop(self) -> None:
+        """Preload the chat LLM, then keep it resident for as long as we run.
+
+        Ollama evicts idle models after 5 minutes by default: without the
+        refresh, a voice turn after a quiet evening would pay the weight
+        loading again. Re-warming at half the keep-alive interval costs one
+        tiny empty HTTP request — no tokens are ever generated.
+        """
+        try:
+            from openjarvis.engine.preload import (
+                parse_keep_alive_seconds,
+                warm_configured_llm,
+            )
+
+            keep_alive = self._voice_cfg.llm_keep_alive
+            config = self._get_config()
+            if warm_configured_llm(config, keep_alive) is None:
+                return
+            interval = parse_keep_alive_seconds(keep_alive)
+            if interval is None:
+                return  # negative keep_alive: Ollama never unloads
+            refresh = max(interval / 2, 10.0)
+            while not self._stop_event.wait(refresh):
+                warm_configured_llm(config, keep_alive)
+        except Exception:
+            logger.debug("LLM warmup loop stopped", exc_info=True)
 
     # -- the always-on loop -------------------------------------------------------
 

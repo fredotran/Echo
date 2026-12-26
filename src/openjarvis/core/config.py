@@ -1452,6 +1452,12 @@ class VoiceChannelConfig:
     # word (the normal follow_up_seconds applies to full replies). Set to 0
     # or less to reuse follow_up_seconds instead.
     barge_in_timeout_seconds: float = 2.0
+    # Preload the chat LLM into memory while Hydro idles, and refresh it so
+    # Ollama's idle eviction (5 min by default) never cold-starts a voice turn.
+    # The model is read from [intelligence] at startup — changing model_chat
+    # or default_model needs nothing more than a restart.
+    llm_warm: bool = True
+    llm_keep_alive: str = "30m"  # negative (e.g. "-1") = never unload, no refresh
 
 
 @dataclass
