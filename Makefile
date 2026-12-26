@@ -9,7 +9,7 @@ build:
 	uv run maturin develop --manifest-path rust/crates/openjarvis-python/Cargo.toml
 
 test: build
-	uv run pytest tests/ -n auto -q --tb=short -m "not live and not cloud and not hub"
+	env -u PYTHONPATH uv run pytest tests/ -n auto -q --tb=short -m "not live and not cloud and not hub"
 
 lint:
 	uv run ruff check src/ tests/
