@@ -329,3 +329,46 @@ def test_faster_whisper_does_not_retry_other_errors_or_explicit_cuda(device, mes
             backend.transcribe(b"audio")
     assert loader.call_count == 1
     assert backend.last_error() == message
+
+
+def test_faster_whisper_concurrent_loads_instantiate_model_once():
+    """Warmup and a first transcription racing must never load twice."""
+    import threading
+
+    constructor_calls = 0
+
+    class SlowModel:
+        def __init__(self, *args, **kwargs):
+            nonlocal constructor_calls
+            constructor_calls += 1
+            # Widen the race window: without the lock, both threads enter
+            # the constructor before either assigns self._model.
+            import time
+
+            time.sleep(0.2)
+
+    with patch(
+        "openjarvis.speech.faster_whisper.WhisperModel",
+        SlowModel,
+    ):
+        backend = FasterWhisperBackend(model_size="base", device="cpu")
+
+        results = []
+        errors = []
+
+        def load():
+            try:
+                results.append(backend._ensure_model())
+            except Exception as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+
+        threads = [threading.Thread(target=load) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        assert not errors
+        assert constructor_calls == 1
+        assert len(results) == 2
+        assert results[0] is results[1]

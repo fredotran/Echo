@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
+import threading
 from inspect import signature
 from typing import List, Optional
 
@@ -41,6 +42,7 @@ class FasterWhisperBackend(SpeechBackend):
         self._device = device
         self._compute_type = compute_type
         self._model: Optional[WhisperModel] = None
+        self._model_lock = threading.Lock()
         self._last_error: Optional[str] = None
 
     def _resolve_compute_type(self) -> str:
@@ -82,20 +84,28 @@ class FasterWhisperBackend(SpeechBackend):
     def _ensure_model(self) -> WhisperModel:
         """Lazy-load the Whisper model on first use."""
         if self._model is None:
-            if WhisperModel is None:
-                self._last_error = (
-                    "faster-whisper is not installed. "
-                    "Install with: uv sync --extra desktop"
-                )
-                raise ImportError(self._last_error)
-            compute_type = self._resolve_compute_type()
-            self._model = WhisperModel(
-                self._model_size,
-                device=self._device,
-                compute_type=compute_type,
-            )
+            # The voice channel warms the model in a background thread while
+            # a transcription may start concurrently — never load it twice.
+            with self._model_lock:
+                if self._model is None:
+                    self._load_model()
         self._last_error = None
         return self._model
+
+    def _load_model(self) -> None:
+        """Load the Whisper model. Callers must hold ``_model_lock``."""
+        if WhisperModel is None:
+            self._last_error = (
+                "faster-whisper is not installed. "
+                "Install with: uv sync --extra desktop"
+            )
+            raise ImportError(self._last_error)
+        compute_type = self._resolve_compute_type()
+        self._model = WhisperModel(
+            self._model_size,
+            device=self._device,
+            compute_type=compute_type,
+        )
 
     def transcribe(
         self,

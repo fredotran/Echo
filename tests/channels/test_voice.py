@@ -642,3 +642,41 @@ def test_play_wav_honors_abort_event(monkeypatch):
     stream = FakeOutputStream.instances[0]
     assert len(writes) == 1
     assert stream.closed
+
+
+def test_warmup_preloads_stt_and_tts_after_connect(monkeypatch):
+    """The idle warmup must probe both backends' health in the background."""
+    channel, _, stt, tts, _ = _make_channel(monkeypatch)
+    stt_warmed = threading.Event()
+    tts_warmed = threading.Event()
+    stt.health = Mock(side_effect=lambda: stt_warmed.set() or True)
+    tts.health = Mock(side_effect=lambda: tts_warmed.set() or True)
+
+    channel.connect()
+    try:
+        assert stt_warmed.wait(timeout=5), "STT backend never warmed up"
+        assert tts_warmed.wait(timeout=5), "TTS backend never warmed up"
+    finally:
+        channel.disconnect()
+
+
+def test_warmup_failure_does_not_affect_listening(monkeypatch):
+    """A failing warmup must be swallowed — lazy loading retries later."""
+    channel, capture, stt, tts, played = _make_channel(monkeypatch)
+    stt.health = Mock(side_effect=RuntimeError("boom"))
+    tts.health = Mock(side_effect=RuntimeError("boom"))
+    handled = threading.Event()
+
+    def handler(cm):
+        handled.set()
+        channel.send(cm.conversation_id, "Il est midi.", conversation_id=cm.message_id)
+
+    channel.on_message(handler)
+    channel.connect()
+    assert channel.status() == ChannelStatus.CONNECTED
+
+    _scripted_turn(capture)
+
+    assert handled.wait(timeout=5), "turn broken by a warmup failure"
+    assert played.wait(timeout=5)
+    channel.disconnect()

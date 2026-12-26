@@ -339,6 +339,43 @@ class VoiceChannel(BaseChannel):
             )
         return self._tts_backend
 
+    def _start_warmup(self) -> None:
+        """Preload the STT and TTS models in the background while idle.
+
+        Both backends lazy-load on first use, which made the first exchange
+        after startup sluggish: the wake word itself is fast, but the first
+        transcription paid the faster-whisper model load and the first reply
+        paid the torch import plus the TTS pipeline construction (several
+        seconds each). Hydro spends most of its life waiting for the wake
+        word, so warming the models during that idle window hides the cost —
+        by the time a first command finishes, everything is hot.
+        """
+
+        def warm(name: str, resolve: Any) -> None:
+            try:
+                backend = resolve()
+                if backend is not None and not backend.health():
+                    logger.debug("%s warmup: backend reports unhealthy", name)
+            except Exception:
+                logger.debug(
+                    "%s warmup failed (it will retry lazily on first use)",
+                    name,
+                    exc_info=True,
+                )
+
+        threading.Thread(
+            target=warm,
+            args=("STT", self._get_stt),
+            name="voice-warmup-stt",
+            daemon=True,
+        ).start()
+        threading.Thread(
+            target=warm,
+            args=("TTS", self._get_tts),
+            name="voice-warmup-tts",
+            daemon=True,
+        ).start()
+
     # -- the always-on loop -------------------------------------------------------
 
     def _run(self) -> None:
@@ -361,6 +398,7 @@ class VoiceChannel(BaseChannel):
                 capture.stop()
             return
         self._started_event.set()
+        self._start_warmup()
         logger.info(
             "Voice channel listening for the wake word (%s)",
             self._voice_cfg.assistant_name,
