@@ -502,15 +502,55 @@ class VoiceChannel(BaseChannel):
         if voice_id:
             synth_kwargs["voice_id"] = voice_id
 
+        stream_fn = getattr(tts, "synthesize_stream", None)
         for chunk in split_for_speech(speakable_text(text)):
             if not chunk:
                 continue
-            result = tts.synthesize(chunk, **synth_kwargs)
-            play_wav(
-                result.audio,
-                sample_rate=result.sample_rate,
-                device=output_device,
+            if stream_fn is not None:
+                self._speak_chunk_stream(stream_fn, chunk, synth_kwargs, output_device)
+            else:
+                result = tts.synthesize(chunk, **synth_kwargs)
+                play_wav(
+                    result.audio,
+                    sample_rate=result.sample_rate,
+                    device=output_device,
+                )
+
+    def _speak_chunk_stream(
+        self,
+        stream_fn: Any,
+        text: str,
+        synth_kwargs: Dict[str, Any],
+        output_device: Any,
+    ) -> None:
+        """Play one sentence chunk through a streaming TTS backend.
+
+        Audio reaches the speaker after the first generated frame (~100–200 ms
+        with Pocket TTS) instead of after the full synthesis, which halves the
+        perceived latency on long sentences.
+        """
+        try:
+            import sounddevice as sd
+        except ImportError:
+            raise RuntimeError(
+                "sounddevice is required for voice output. "
+                "Install with: pip install sounddevice"
             )
+
+        stream_kwargs = {
+            key: value
+            for key, value in synth_kwargs.items()
+            if key in ("voice_id", "speed")
+        }
+        sample_rate, chunks = stream_fn(text, **stream_kwargs)
+        with sd.OutputStream(
+            samplerate=sample_rate,
+            channels=1,
+            dtype="float32",
+            device=output_device,
+        ) as out:
+            for pcm in chunks:
+                out.write(pcm)
 
     def _beep(self) -> None:
         """Short acknowledgement tone after a wake word detection."""

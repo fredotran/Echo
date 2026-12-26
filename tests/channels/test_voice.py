@@ -325,3 +325,100 @@ def test_config_section_parses(tmp_path):
     assert config.channel.voice.wake_model_path == "~/hydro.onnx"
     assert config.channel.voice.wake_threshold == pytest.approx(0.7)
     assert config.channel.voice.silence_seconds == pytest.approx(0.9)
+
+
+# ---------------------------------------------------------------------------
+# Streaming TTS playback (Pocket TTS capability)
+# ---------------------------------------------------------------------------
+
+
+class FakeStreamingTTS(FakeTTS):
+    """TTS backend exposing the optional synthesize_stream capability."""
+
+    backend_id = "kokoro"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.streamed: list[tuple[str, dict]] = []
+
+    def synthesize_stream(self, text, **kwargs):
+        import numpy as np
+
+        self.streamed.append((text, kwargs))
+
+        def _chunks():
+            for _ in range(2):
+                yield np.zeros(800, dtype=np.float32)
+
+        return 24000, _chunks()
+
+
+class FakeOutputStream:
+    """sounddevice.OutputStream stand-in capturing written frames."""
+
+    instances: list = []
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.writes: list = []
+        self.closed = False
+        FakeOutputStream.instances.append(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = True
+
+    def write(self, pcm):
+        self.writes.append(pcm)
+
+
+def _fake_sounddevice(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    FakeOutputStream.instances = []
+    monkeypatch.setitem(
+        sys.modules, "sounddevice", SimpleNamespace(OutputStream=FakeOutputStream)
+    )
+
+
+def test_speak_uses_streaming_when_backend_supports_it(monkeypatch):
+    _fake_sounddevice(monkeypatch)
+    channel, _, _, _, _ = _make_channel(monkeypatch)
+    tts = FakeStreamingTTS()
+    channel._tts_backend = tts
+
+    channel._speak("Bonjour Fred. Il est midi et demi, tout va bien.")
+
+    assert tts.synthesized == [], "non-streaming path must not be used"
+    assert len(tts.streamed) >= 1
+    stream = FakeOutputStream.instances[0]
+    assert stream.kwargs["samplerate"] == 24000
+    assert stream.kwargs["channels"] == 1
+    assert len(stream.writes) == 2  # both chunks written
+    assert stream.closed
+
+
+def test_speak_stream_kwargs_exclude_output_format(monkeypatch):
+    _fake_sounddevice(monkeypatch)
+    channel, _, _, _, _ = _make_channel(monkeypatch)
+    tts = FakeStreamingTTS()
+    channel._tts_backend = tts
+
+    channel._speak("Une seule phrase suffisamment longue pour tenir.")
+
+    _, kwargs = tts.streamed[0]
+    assert kwargs.get("voice_id") == "ff_siwis"
+    assert kwargs.get("speed") == 1.0
+    assert "output_format" not in kwargs
+
+
+def test_speak_falls_back_to_play_wav_without_streaming(monkeypatch):
+    channel, _, _, tts, played = _make_channel(monkeypatch)
+    # FakeTTS has no synthesize_stream — the classic path must run.
+    assert not hasattr(tts, "synthesize_stream")
+    channel._speak("Une seule phrase suffisamment longue pour tenir.")
+    assert tts.synthesized
+    assert played.wait(timeout=1)
