@@ -1447,6 +1447,11 @@ class VoiceChannelConfig:
     # follow-up window opens — the Jarvis-style "Yes, sir?". Set to an empty
     # string to cut playback without acknowledging.
     barge_in_ack: str = "Yes, sir?"
+    # After a barge-in, "Yes, sir?" expects an immediate answer: this is the
+    # maximum time to wait for speech to start before returning to the wake
+    # word (the normal follow_up_seconds applies to full replies). Set to 0
+    # or less to reuse follow_up_seconds instead.
+    barge_in_timeout_seconds: float = 2.0
 
 
 @dataclass

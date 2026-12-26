@@ -102,6 +102,7 @@ max_utterance_seconds = 30.0
 acknowledgement_beep = true
 barge_in = true             # say the wake word mid-reply to interrupt it
 barge_in_ack = "Yes, sir?"  # spoken ack after a barge-in; "" to disable
+barge_in_timeout_seconds = 2.0  # max wait for your answer after the ack
 
 [speech]
 backend = "faster-whisper"
@@ -174,8 +175,12 @@ text channels.
   cut the reply short — playback stops within a few hundred milliseconds,
   Hydro answers with a short acknowledgement (`barge_in_ack`, "Yes, sir?" by
   default), and the follow-up window opens for your next command, like a
-  real conversation. Set `barge_in = false` to disable interruptions entirely,
-  or `barge_in_ack = ""` to cut playback without the spoken acknowledgement.
+  real conversation. Since the ack expects an immediate answer,
+  `barge_in_timeout_seconds` (2 s by default) caps how long Hydro waits for
+  you to start speaking before returning to the wake word — set it to 0 to
+  reuse `follow_up_seconds` instead. Set `barge_in = false` to disable
+  interruptions entirely, or `barge_in_ack = ""` to cut playback without the
+  spoken acknowledgement.
   Because there is no acoustic echo cancellation, a reply that itself
   contains the wake word (or a voice the detector confuses with yours) can
   cut playback early — disable barge-in or raise `wake_threshold` if that

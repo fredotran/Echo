@@ -321,6 +321,7 @@ def test_config_section_parses(tmp_path):
         "silence_seconds = 0.9\n"
         "barge_in = false\n"
         'barge_in_ack = "Oui ?"\n'
+        "barge_in_timeout_seconds = 3.5\n"
     )
     config = load_config(path=config_file)
     assert config.channel.voice.assistant_name == "Hydro"
@@ -329,8 +330,10 @@ def test_config_section_parses(tmp_path):
     assert config.channel.voice.silence_seconds == pytest.approx(0.9)
     assert config.channel.voice.barge_in is False
     assert config.channel.voice.barge_in_ack == "Oui ?"
+    assert config.channel.voice.barge_in_timeout_seconds == pytest.approx(3.5)
     assert VoiceChannelConfig().barge_in is True
     assert VoiceChannelConfig().barge_in_ack == "Yes, sir?"
+    assert VoiceChannelConfig().barge_in_timeout_seconds == pytest.approx(2.0)
 
 
 # ---------------------------------------------------------------------------
@@ -449,21 +452,33 @@ def _wait_for_barge_listener(channel, timeout=5.0):
     raise AssertionError("barge-in listener never started")
 
 
-def test_barge_in_wake_word_interrupts_reply(monkeypatch):
-    channel, capture, stt, tts, played = _make_channel(
-        monkeypatch, follow_up_seconds=15.0
-    )
+def _blocking_reply_play(monkeypatch, channel, played):
+    """play_wav mock: the first playback waits for the barge-in, later
+    calls (the ack, follow-up replies) return immediately."""
     play_calls = []
 
     def blocking_play(*args, **kwargs):
         played.set()
         play_calls.append(1)
-        # Only the reply playback waits for the barge-in; the "Yes, sir?"
-        # acknowledgement that follows must return immediately.
         if len(play_calls) == 1:
             channel._speak_abort.wait(timeout=5)
 
     monkeypatch.setattr("openjarvis.speech.voice_io.play_wav", blocking_play)
+    return play_calls
+
+
+def _wait_for_listening(channel, timeout=5):
+    deadline = time.time() + timeout
+    while channel.voice_state != VoiceState.LISTENING and time.time() < deadline:
+        time.sleep(0.02)
+    assert channel.voice_state == VoiceState.LISTENING
+
+
+def test_barge_in_wake_word_interrupts_reply(monkeypatch):
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch, follow_up_seconds=15.0
+    )
+    _blocking_reply_play(monkeypatch, channel, played)
 
     def handler(cm):
         channel.send(
@@ -481,9 +496,7 @@ def test_barge_in_wake_word_interrupts_reply(monkeypatch):
     time.sleep(0.05)  # let the listener drain to live audio
     capture.feed(WAKE)
 
-    deadline = time.time() + 5
-    while channel.voice_state != VoiceState.LISTENING and time.time() < deadline:
-        time.sleep(0.02)
+    _wait_for_listening(channel)
     abort_cleared = not channel._speak_abort.is_set()  # consumed by the ack
     channel.disconnect()
 
@@ -577,15 +590,7 @@ def test_barge_in_ack_can_be_disabled(monkeypatch):
     channel, capture, stt, tts, played = _make_channel(
         monkeypatch, follow_up_seconds=15.0, barge_in_ack=""
     )
-    play_calls = []
-
-    def blocking_play(*args, **kwargs):
-        played.set()
-        play_calls.append(1)
-        if len(play_calls) == 1:
-            channel._speak_abort.wait(timeout=5)
-
-    monkeypatch.setattr("openjarvis.speech.voice_io.play_wav", blocking_play)
+    play_calls = _blocking_reply_play(monkeypatch, channel, played)
 
     def handler(cm):
         channel.send(
@@ -602,9 +607,7 @@ def test_barge_in_ack_can_be_disabled(monkeypatch):
     time.sleep(0.05)
     capture.feed(WAKE)
 
-    deadline = time.time() + 5
-    while channel.voice_state != VoiceState.LISTENING and time.time() < deadline:
-        time.sleep(0.02)
+    _wait_for_listening(channel)
     abort_still_set = channel._speak_abort.is_set()  # no ack consumed it
     channel.disconnect()
 
@@ -612,6 +615,83 @@ def test_barge_in_ack_can_be_disabled(monkeypatch):
     assert abort_still_set
     assert len(play_calls) == 1
     assert len(tts.synthesized) == 1
+
+
+def _barged_turn(monkeypatch, channel, capture, played):
+    """Scripted turn → reply → wake word mid-playback → follow-up LISTENING."""
+    _blocking_reply_play(monkeypatch, channel, played)
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "Réponse assez longue pour être coupée net.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)
+    _wait_for_barge_listener(channel)
+    time.sleep(0.05)  # let the listener drain to live audio
+    capture.feed(WAKE)
+    _wait_for_listening(channel)
+
+
+def test_barge_in_followup_times_out_quickly(monkeypatch):
+    """After 'Yes, sir?' silence must return to idle on barge_in_timeout_seconds,
+    not on the much longer follow_up_seconds used for full replies."""
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch, follow_up_seconds=15.0, barge_in_timeout_seconds=0.3
+    )
+    _barged_turn(monkeypatch, channel, capture, played)
+
+    deadline = time.time() + 5
+    while channel.voice_state == VoiceState.LISTENING and time.time() < deadline:
+        capture.feed(SILENCE)
+        time.sleep(0.02)
+    channel.disconnect()
+
+    assert channel.voice_state == VoiceState.IDLE
+
+
+def test_barge_in_timeout_disabled_keeps_follow_up_window(monkeypatch):
+    """barge_in_timeout_seconds <= 0 falls back to follow_up_seconds."""
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch, follow_up_seconds=15.0, barge_in_timeout_seconds=0.0
+    )
+    _barged_turn(monkeypatch, channel, capture, played)
+
+    # Well past the would-be 0.3 s short timeout but far below 15 s: the
+    # follow-up window must still be open.
+    deadline = time.time() + 0.8
+    while time.time() < deadline:
+        capture.feed(SILENCE)
+        time.sleep(0.02)
+    assert channel.voice_state == VoiceState.LISTENING
+    channel.disconnect()
+
+
+def test_barge_in_followup_still_accepts_prompt_speech(monkeypatch):
+    """Speech started within the short timeout is transcribed normally."""
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch, follow_up_seconds=15.0, barge_in_timeout_seconds=2.0
+    )
+    _barged_turn(monkeypatch, channel, capture, played)
+
+    # The post-interrupt gate (~0.15 s) would eat an instant reply; in real
+    # life the "Yes, sir?" acknowledgement takes about a second anyway.
+    time.sleep(0.2)
+    for _ in range(3):
+        capture.feed(SPEECH)
+    for _ in range(3):
+        capture.feed(SILENCE)
+
+    deadline = time.time() + 5
+    while stt.calls < 2 and time.time() < deadline:
+        time.sleep(0.02)
+    channel.disconnect()
+
+    assert stt.calls == 2
 
 
 def test_request_interrupt_aborts_active_output_stream(monkeypatch):

@@ -167,6 +167,8 @@ class VoiceChannel(BaseChannel):
         self._speech_started = False
         self._silence_frames = 0
         self._follow_up = False
+        self._follow_up_barged = False
+        self._turn_barged = False
 
     # -- connection lifecycle ---------------------------------------------------
 
@@ -271,6 +273,11 @@ class VoiceChannel(BaseChannel):
                 else:
                     self._gate_input(_POST_PLAYBACK_GATE_SECONDS)
                 self._publish_sent(channel, content, conversation_id)
+                # _after_turn reads this to pick the short post-barge-in
+                # listening timeout instead of follow_up_seconds; only the
+                # voice thread's own replies feed a voice turn.
+                if threading.current_thread() is self._thread:
+                    self._turn_barged = interrupted
                 # When send() runs on an external thread (notifications), the
                 # voice loop is not there to pick the next state.
                 if threading.current_thread() is not self._thread and (
@@ -487,11 +494,13 @@ class VoiceChannel(BaseChannel):
 
         elapsed = time.monotonic() - self._utterance_started_at
         if not self._speech_started:
-            timeout = (
-                self._voice_cfg.follow_up_seconds
-                if self._follow_up
-                else self._voice_cfg.startup_timeout_seconds
-            )
+            if self._follow_up_barged and self._voice_cfg.barge_in_timeout_seconds > 0:
+                # After "Yes, sir?" the answer is expected right away.
+                timeout = self._voice_cfg.barge_in_timeout_seconds
+            elif self._follow_up:
+                timeout = self._voice_cfg.follow_up_seconds
+            else:
+                timeout = self._voice_cfg.startup_timeout_seconds
             if elapsed >= timeout:
                 logger.debug("No speech after wake word — back to idle")
                 self._utterance = []
@@ -507,13 +516,14 @@ class VoiceChannel(BaseChannel):
             self._utterance = []
             self._handle_utterance(frames)
 
-    def _begin_listening(self, *, follow_up: bool) -> None:
+    def _begin_listening(self, *, follow_up: bool, barged: bool = False) -> None:
         self._utterance = [] if follow_up else list(self._preroll)
         self._preroll.clear()
         self._utterance_started_at = time.monotonic()
         self._speech_started = False
         self._silence_frames = 0
         self._follow_up = follow_up
+        self._follow_up_barged = barged
         self._set_state(VoiceState.LISTENING)
 
     def _enter_idle(self) -> None:
@@ -523,6 +533,7 @@ class VoiceChannel(BaseChannel):
         except Exception:
             logger.debug("Wake reset failed", exc_info=True)
         self._follow_up = False
+        self._follow_up_barged = False
         self._set_state(VoiceState.IDLE)
 
     def _handle_utterance(self, frames: List[bytes]) -> None:
@@ -559,8 +570,10 @@ class VoiceChannel(BaseChannel):
     def _after_turn(self) -> None:
         if self._stop_event.is_set():
             return
+        barged = self._turn_barged
+        self._turn_barged = False
         if self._voice_cfg.follow_up_seconds > 0:
-            self._begin_listening(follow_up=True)
+            self._begin_listening(follow_up=True, barged=barged)
         else:
             self._enter_idle()
 
