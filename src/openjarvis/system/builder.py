@@ -365,6 +365,19 @@ class SystemBuilder:
         system._mcp_clients = list(getattr(self, "_mcp_clients", []))
         if system.agent_executor is not None:
             system.agent_executor.set_system(system)
+        # Deferred system injection for tools that need runtime access
+        # (managed_agent needs agent_manager/agent_executor/engine).
+        for tool in system.tools:
+            bind = getattr(tool, "bind_system", None)
+            if callable(bind):
+                try:
+                    bind(system)
+                except Exception:
+                    logger.debug(
+                        "bind_system failed for tool %r",
+                        getattr(tool, "tool_id", tool),
+                        exc_info=True,
+                    )
         return system
 
     def _resolve_engine(self, config: JarvisConfig):
