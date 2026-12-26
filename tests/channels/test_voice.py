@@ -320,6 +320,7 @@ def test_config_section_parses(tmp_path):
         "wake_threshold = 0.7\n"
         "silence_seconds = 0.9\n"
         "barge_in = false\n"
+        'barge_in_ack = "Oui ?"\n'
     )
     config = load_config(path=config_file)
     assert config.channel.voice.assistant_name == "Hydro"
@@ -327,7 +328,9 @@ def test_config_section_parses(tmp_path):
     assert config.channel.voice.wake_threshold == pytest.approx(0.7)
     assert config.channel.voice.silence_seconds == pytest.approx(0.9)
     assert config.channel.voice.barge_in is False
+    assert config.channel.voice.barge_in_ack == "Oui ?"
     assert VoiceChannelConfig().barge_in is True
+    assert VoiceChannelConfig().barge_in_ack == "Yes, sir?"
 
 
 # ---------------------------------------------------------------------------
@@ -450,10 +453,15 @@ def test_barge_in_wake_word_interrupts_reply(monkeypatch):
     channel, capture, stt, tts, played = _make_channel(
         monkeypatch, follow_up_seconds=15.0
     )
+    play_calls = []
 
     def blocking_play(*args, **kwargs):
         played.set()
-        channel._speak_abort.wait(timeout=5)
+        play_calls.append(1)
+        # Only the reply playback waits for the barge-in; the "Yes, sir?"
+        # acknowledgement that follows must return immediately.
+        if len(play_calls) == 1:
+            channel._speak_abort.wait(timeout=5)
 
     monkeypatch.setattr("openjarvis.speech.voice_io.play_wav", blocking_play)
 
@@ -476,14 +484,16 @@ def test_barge_in_wake_word_interrupts_reply(monkeypatch):
     deadline = time.time() + 5
     while channel.voice_state != VoiceState.LISTENING and time.time() < deadline:
         time.sleep(0.02)
+    abort_cleared = not channel._speak_abort.is_set()  # consumed by the ack
     channel.disconnect()
 
     assert played.is_set()
-    assert channel._speak_abort.is_set()
+    assert abort_cleared
     assert channel.voice_state == VoiceState.LISTENING
-    # The reply was cut during its first sentence: the second was never
-    # synthesized, and the follow-up window is open for the next command.
-    assert len(tts.synthesized) == 1
+    # The reply was cut during its first sentence, the acknowledgement was
+    # spoken, and the follow-up window is open for the next command.
+    assert len(tts.synthesized) == 2
+    assert tts.synthesized[-1] == "Yes, sir?"
     assert stt.calls == 1
 
 
@@ -560,6 +570,48 @@ def test_barge_in_can_be_disabled(monkeypatch):
     release.set()
     channel.disconnect()
     assert played.is_set()
+
+
+def test_barge_in_ack_can_be_disabled(monkeypatch):
+    """An empty barge_in_ack cuts playback without the spoken acknowledgement."""
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch, follow_up_seconds=15.0, barge_in_ack=""
+    )
+    play_calls = []
+
+    def blocking_play(*args, **kwargs):
+        played.set()
+        play_calls.append(1)
+        if len(play_calls) == 1:
+            channel._speak_abort.wait(timeout=5)
+
+    monkeypatch.setattr("openjarvis.speech.voice_io.play_wav", blocking_play)
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "Réponse assez longue pour être parlée tout ce temps.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)
+
+    _wait_for_barge_listener(channel)
+    time.sleep(0.05)
+    capture.feed(WAKE)
+
+    deadline = time.time() + 5
+    while channel.voice_state != VoiceState.LISTENING and time.time() < deadline:
+        time.sleep(0.02)
+    abort_still_set = channel._speak_abort.is_set()  # no ack consumed it
+    channel.disconnect()
+
+    assert played.is_set()
+    assert abort_still_set
+    assert len(play_calls) == 1
+    assert len(tts.synthesized) == 1
 
 
 def test_request_interrupt_aborts_active_output_stream(monkeypatch):

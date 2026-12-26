@@ -235,13 +235,34 @@ class VoiceChannel(BaseChannel):
                 logger.exception("Voice playback failed")
                 ok = False
             finally:
+                interrupted = self._speak_abort.is_set()
                 self._stop_barge_listener()
-                # A barge-in cuts the reply short: the follow-up command must
-                # not be eaten by the anti-feedback gate. The gate is anchored
-                # to the moment playback was actually cut — synthesis teardown
-                # can take hundreds of ms and would otherwise mute the start
-                # of the command.
-                if self._speak_abort.is_set():
+                # A barge-in earns a short spoken acknowledgement before the
+                # follow-up window opens — only on the voice thread, where
+                # _after_turn will actually start listening again. The barge
+                # listener is re-armed so a second wake word can cut the ack.
+                ack = self._voice_cfg.barge_in_ack.strip()
+                if (
+                    interrupted
+                    and ack
+                    and self._voice_cfg.follow_up_seconds > 0
+                    and not self._stop_event.is_set()
+                    and threading.current_thread() is self._thread
+                ):
+                    self._speak_abort.clear()
+                    self._start_barge_listener()
+                    try:
+                        self._speak(ack)
+                    except Exception:
+                        logger.debug("Barge-in acknowledgement failed", exc_info=True)
+                    finally:
+                        self._stop_barge_listener()
+                        self._speak_abort.clear()
+                # The follow-up command must not be eaten by the anti-feedback
+                # gate. The gate is anchored to the moment playback was
+                # actually cut — synthesis teardown can take hundreds of ms
+                # and would otherwise mute the start of the command.
+                if interrupted:
                     remaining = (
                         self._interrupted_at + _BARGE_TAIL_GATE_SECONDS - time.time()
                     )

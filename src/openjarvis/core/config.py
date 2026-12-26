@@ -1443,6 +1443,10 @@ class VoiceChannelConfig:
     # the follow-up listening window. Without acoustic echo cancellation the
     # TTS voice itself can occasionally trigger this — set to false to disable.
     barge_in: bool = True
+    # Short spoken acknowledgement played right after a barge-in, before the
+    # follow-up window opens — the Jarvis-style "Yes, sir?". Set to an empty
+    # string to cut playback without acknowledging.
+    barge_in_ack: str = "Yes, sir?"
 
 
 @dataclass
