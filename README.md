@@ -32,6 +32,37 @@
 >
 > **[Roadmap](https://open-jarvis.github.io/OpenJarvis/development/roadmap/)**
 
+---
+
+## Projet Echo — Hydro Voice Assistant
+
+This tree is **Projet Echo**: OpenJarvis plus a fully local, hands-free voice
+assistant. Say **"Hydro"** and it listens, thinks, and answers out loud — and
+because voice turns run through the tool-calling orchestrator agent, Hydro can
+also *act*: run shell commands, read and write files, search the web, query the
+knowledge base, and delegate whole tasks to managed agents.
+
+- **Wake word** — `Hydro`, detected locally with livekit-wakeword (ONNX), with
+  barge-in, a follow-up window, and VAD filtering.
+- **Ears** — faster-whisper `large-v3-turbo` streaming transcription.
+- **Voice** — Kokoro TTS (`bm_george`) with per-sentence streaming playback.
+- **Hands** — 39 whitelisted tools: shell, git, files, web search, memory,
+  knowledge, PDF, databases, skills — plus a `managed_agent` tool that lets
+  Hydro delegate to persistent agents (**Sherlock** research, **Wolf** monitor,
+  **Coder** reviewer, **Morning** daily briefing).
+- **Brain** — local Ollama models only; no cloud calls.
+
+```bash
+jarvis hydro            # start the assistant (Ctrl+C to stop)
+jarvis hydro --check    # verify mic / wake word / STT / TTS health
+```
+
+Persona and voice tuning live in `~/.openjarvis/` (`config.toml`,
+`personas/hydro/SOUL.md`, `wake_words/hydro.onnx`). Full details:
+[docs/user-guide/voice-assistant.md](docs/user-guide/voice-assistant.md).
+
+---
+
 ## Why OpenJarvis?
 
 Personal AI agents are exploding in popularity, but nearly all of them still route intelligence through cloud APIs. Your "personal" AI continues to depend on someone else's server. At the same time, our [Intelligence Per Watt](https://www.intelligence-per-watt.ai/) research showed that local language models already handle 88.7% of single-turn chat and reasoning queries, with intelligence efficiency improving 5.3× from 2023 to 2025. The models and hardware are increasingly ready. What has been missing is the software stack to make local-first personal AI practical.
