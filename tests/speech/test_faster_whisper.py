@@ -192,8 +192,8 @@ def _mock_model():
     return model
 
 
-def test_faster_whisper_hotwords_enable_vad_filter():
-    """A vocabulary hint is forwarded, always together with the VAD filter.
+def test_faster_whisper_hotwords_forwarded_with_vad_filter():
+    """A vocabulary hint is forwarded alongside the always-on VAD filter.
 
     Hotwords alone can make Whisper "hear" the hinted word in noise (#1301).
     """
@@ -201,8 +201,10 @@ def test_faster_whisper_hotwords_enable_vad_filter():
     response = model.transcribe.return_value
     calls = []
 
-    def transcribe(path, *, hotwords=None, vad_filter=False):
-        calls.append((hotwords, vad_filter))
+    def transcribe(
+        path, *, hotwords=None, vad_filter=False, condition_on_previous_text=True
+    ):
+        calls.append((hotwords, vad_filter, condition_on_previous_text))
         return response
 
     model.transcribe = transcribe
@@ -210,7 +212,7 @@ def test_faster_whisper_hotwords_enable_vad_filter():
         backend = FasterWhisperBackend(model_size="base", device="cpu")
         backend.transcribe(b"audio", hotwords="Jarvis")
 
-    assert calls == [("Jarvis", True)]
+    assert calls == [("Jarvis", True, False)]
 
 
 def test_faster_whisper_older_model_accepts_audio_without_unsupported_hint():
@@ -218,7 +220,9 @@ def test_faster_whisper_older_model_accepts_audio_without_unsupported_hint():
     response = model.transcribe.return_value
     calls = []
 
-    def transcribe(path, *, language=None):
+    def transcribe(
+        path, *, language=None, vad_filter=False, condition_on_previous_text=True
+    ):
         calls.append(language)
         return response
 
@@ -231,13 +235,20 @@ def test_faster_whisper_older_model_accepts_audio_without_unsupported_hint():
     assert result.language == "en"
 
 
-def test_faster_whisper_without_hotwords_keeps_defaults():
+def test_faster_whisper_without_hotwords_enables_vad_and_decouples_context():
+    """Noise-only audio must not reach the decoder raw: VAD filters non-speech
+    segments, and untying segments prevents hallucination chains (phantom
+    subtitle credits such as "Sous-titrage ST' 501" / "Amara.org")."""
     model = _mock_model()
     with patch("openjarvis.speech.faster_whisper.WhisperModel", return_value=model):
         backend = FasterWhisperBackend(model_size="base", device="cpu")
         backend.transcribe(b"audio", language="en")
 
-    assert model.transcribe.call_args.kwargs == {"language": "en"}
+    assert model.transcribe.call_args.kwargs == {
+        "language": "en",
+        "vad_filter": True,
+        "condition_on_previous_text": False,
+    }
 
 
 @pytest.mark.parametrize("lazy", [False, True])
@@ -250,7 +261,10 @@ def test_faster_whisper_auto_retries_missing_cuda_library_on_cpu(lazy):
     error = RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
     paths = []
 
-    def transcribe_gpu(path, *, language=None, hotwords=None, vad_filter=False):
+    def transcribe_gpu(
+        path, *, language=None, hotwords=None, vad_filter=False,
+        condition_on_previous_text=True,
+    ):
         paths.append(path)
         if not lazy:
             raise error
@@ -264,7 +278,10 @@ def test_faster_whisper_auto_retries_missing_cuda_library_on_cpu(lazy):
     gpu.transcribe = transcribe_gpu
     cpu_info = SimpleNamespace(language="en", language_probability=0.9, duration=1.0)
 
-    def transcribe_cpu(path, *, language=None, hotwords=None, vad_filter=False):
+    def transcribe_cpu(
+        path, *, language=None, hotwords=None, vad_filter=False,
+        condition_on_previous_text=True,
+    ):
         paths.append(path)
         assert Path(path).read_bytes() == b"audio"
         assert (language, hotwords, vad_filter) == ("en", "Jarvis", True)
