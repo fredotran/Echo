@@ -22,7 +22,7 @@ import time
 import uuid
 from collections import deque
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from openjarvis.channels._stubs import (
     BaseChannel,
@@ -170,6 +170,12 @@ class VoiceChannel(BaseChannel):
         self._follow_up_barged = False
         self._turn_barged = False
 
+        # Progressive speech: while an utterance is being handled this holds
+        # a callable that speaks each LLM-streamed sentence as it completes.
+        # ``wire_channel`` picks it up via ``getattr(channel, "sentence_callback")``
+        # and passes it to ``system.ask(on_sentence=...)``; None = blocking reply.
+        self.sentence_callback: Optional[Callable[[str], bool]] = None
+
     # -- connection lifecycle ---------------------------------------------------
 
     def connect(self) -> None:
@@ -226,18 +232,27 @@ class VoiceChannel(BaseChannel):
             # Speaking only makes sense while the channel runs; this also
             # keeps contract tests on unconnected channels silent.
             return False
+        # When the LLM streamed its reply, sentences were already spoken
+        # through sentence_callback during ask() — skip re-speaking, but
+        # keep the bookkeeping (gates, events, barge-in ack) below.
+        audio_streamed = bool((metadata or {}).get("streamed_audio"))
         with self._playback_lock:
+            # A barge-in during streaming sets the abort flag before send()
+            # runs; capture it before clearing so the turn still counts as
+            # interrupted (acknowledgement + short follow-up window).
+            was_aborted = audio_streamed and self._speak_abort.is_set()
             self._set_state(VoiceState.SPEAKING)
             self._speak_abort.clear()
             self._start_barge_listener()
             try:
-                self._speak(content)
+                if not audio_streamed:
+                    self._speak(content)
                 ok = True
             except Exception:
                 logger.exception("Voice playback failed")
                 ok = False
             finally:
-                interrupted = self._speak_abort.is_set()
+                interrupted = was_aborted or self._speak_abort.is_set()
                 self._stop_barge_listener()
                 # A barge-in earns a short spoken acknowledgement before the
                 # follow-up window opens — only on the voice thread, where
@@ -593,11 +608,15 @@ class VoiceChannel(BaseChannel):
             conversation_id="voice",
             metadata={"wake_backend": self._voice_cfg.wake_backend},
         )
-        for handler in self._handlers:
-            try:
-                handler(message)
-            except Exception:
-                logger.exception("Voice message handler error")
+        self.sentence_callback = self._speak_stream_sentence
+        try:
+            for handler in self._handlers:
+                try:
+                    handler(message)
+                except Exception:
+                    logger.exception("Voice message handler error")
+        finally:
+            self.sentence_callback = None
         self._after_turn()
 
     def _after_turn(self) -> None:
@@ -700,8 +719,19 @@ class VoiceChannel(BaseChannel):
                 "No speech-to-text backend available — install the speech extras"
             )
         wav = frames_to_wav(frames, sample_rate=16000)
-        language = (getattr(self._get_config().speech, "language", "") or "").strip()
-        result = stt.transcribe(wav, format="wav", language=language or None)
+        speech_cfg = self._get_config().speech
+        language = (getattr(speech_cfg, "language", "") or "").strip()
+        hotwords = (getattr(speech_cfg, "hotwords", "") or "").strip()
+        transcribe_kwargs: Dict[str, Any] = {
+            "format": "wav",
+            "language": language or None,
+        }
+        if hotwords:
+            from inspect import signature
+
+            if "hotwords" in signature(stt.transcribe).parameters:
+                transcribe_kwargs["hotwords"] = hotwords
+        result = stt.transcribe(wav, **transcribe_kwargs)
         return (result.text or "").strip()
 
     def _strip_wake_word(self, text: str) -> str:
@@ -815,6 +845,33 @@ class VoiceChannel(BaseChannel):
                     close()
                 except Exception:
                     pass
+
+    def _speak_stream_sentence(self, text: str) -> bool:
+        """Speak one sentence of an LLM-streamed reply.
+
+        Invoked synchronously from ``system.ask(on_sentence=...)`` on the
+        voice thread while generation continues on the engine's stream —
+        the async pump buffers upcoming tokens, so playback and generation
+        overlap instead of running back to back. Returns ``False`` when
+        playback was interrupted so the caller can stop generating tokens
+        nobody will hear (barge-in).
+        """
+        if self._speak_abort.is_set():
+            return False
+        if not (text or "").strip():
+            return True
+        if self._state != VoiceState.SPEAKING:
+            # First streamed sentence: mirror what send() does for blocking
+            # replies — SPEAKING state plus the barge-in listener.
+            self._set_state(VoiceState.SPEAKING)
+            self._speak_abort.clear()
+            self._start_barge_listener()
+        try:
+            with self._playback_lock:
+                self._speak(text)
+        except Exception:
+            logger.exception("Streamed speech failed")
+        return not self._speak_abort.is_set()
 
     def _beep(self) -> None:
         """Short acknowledgement tone after a wake word detection."""

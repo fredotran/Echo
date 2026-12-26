@@ -13,10 +13,59 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Complexity score at or above which a turn may escalate to the configured
+# ``model_long`` preset. Matches HeuristicRouter's "prefer larger model" rule.
+_ESCALATION_COMPLEXITY_THRESHOLD = 0.55
+
 
 class QueryOrchestrator:
     def __init__(self, system: OrchestratorDeps) -> None:
         self._system = system
+
+    def _resolve_turn_model(self, query: str) -> str:
+        """Pick the model for this turn.
+
+        Defaults to the system model. When the ``model_code`` / ``model_long``
+        presets are configured and the query looks like a code task or scores
+        above the complexity threshold, the matching preset is used instead —
+        provided the engine can actually serve it. Presets left empty keep the
+        historical single-model behavior.
+        """
+        s = self._system
+        intel = s.config.intelligence
+        base = s.model or intel.default_model
+        try:
+            from openjarvis.learning.routing.complexity import score_complexity
+
+            result = score_complexity(query)
+            signals = result.signals
+            if signals.get("has_code"):
+                upgrade = intel.model_code or intel.model_long
+            elif (
+                result.score >= _ESCALATION_COMPLEXITY_THRESHOLD
+                or signals.get("has_reasoning")
+            ):
+                upgrade = intel.model_long or intel.model_code
+            else:
+                upgrade = ""
+        except Exception as exc:
+            logger.debug("Complexity scoring failed, keeping %r: %s", base, exc)
+            return base
+        if not upgrade or upgrade == base:
+            return base
+        try:
+            available = s.engine.list_models() or []
+        except Exception:
+            available = []
+        if available and upgrade not in available:
+            logger.info(
+                "Upgrade model %r not available on engine; keeping %r",
+                upgrade,
+                base,
+            )
+            return base
+        logger.info("Complex turn: upgrading model %r → %r", base, upgrade)
+        return upgrade
 
     def ask(
         self,
@@ -30,14 +79,24 @@ class QueryOrchestrator:
         system_prompt: Optional[str] = None,
         operator_id: Optional[str] = None,
         prior_messages: Optional[List[Message]] = None,
+        on_sentence: Optional[Any] = None,
     ) -> Dict[str, Any]:
-        """Execute a query through the system and return a result dict."""
+        """Execute a query through the system and return a result dict.
+
+        *on_sentence*, when provided, is called with each completed sentence
+        of the reply as it is generated (progressive speech for voice
+        channels). Returning ``False`` from the callback stops generation
+        early. The result dict gains ``_streamed_audio=True`` when at least
+        one sentence was delivered, telling the channel not to re-speak the
+        full reply.
+        """
         s = self._system
         if temperature is None:
             temperature = s.config.intelligence.temperature
         if max_tokens is None:
             max_tokens = s.config.intelligence.max_tokens
 
+        turn_model = self._resolve_turn_model(query)
         messages = [Message(role=Role.USER, content=query)]
 
         if context and s.config.agent.context_from_memory:
@@ -80,18 +139,45 @@ class QueryOrchestrator:
                 system_prompt=system_prompt,
                 operator_id=operator_id,
                 prior_messages=prior_messages,
+                model=turn_model,
+                on_sentence=on_sentence,
             )
+
+        if on_sentence is not None:
+            from openjarvis.engine._stream_sync import generate_stream_sync
+
+            emitted = {"sentences": 0}
+
+            def _tracked(sentence: str) -> bool:
+                emitted["sentences"] += 1
+                return on_sentence(sentence)
+
+            result = generate_stream_sync(
+                s.engine,
+                messages,
+                model=turn_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                on_sentence=_tracked,
+            )
+            return {
+                "content": result.get("content", ""),
+                "usage": result.get("usage", {}),
+                "model": turn_model,
+                "engine": s.engine_key,
+                "_streamed_audio": emitted["sentences"] > 0,
+            }
 
         result = s.engine.generate(
             messages,
-            model=s.model,
+            model=turn_model,
             temperature=temperature,
             max_tokens=max_tokens,
         )
         return {
             "content": result.get("content", ""),
             "usage": result.get("usage", {}),
-            "model": s.model,
+            "model": turn_model,
             "engine": s.engine_key,
         }
 
@@ -123,6 +209,8 @@ class QueryOrchestrator:
         system_prompt=None,
         operator_id=None,
         prior_messages=None,
+        model=None,
+        on_sentence=None,
     ) -> Dict[str, Any]:
         """Run through an agent."""
         from openjarvis.agents._stubs import AgentContext
@@ -130,6 +218,7 @@ class QueryOrchestrator:
         from openjarvis.core.registry import AgentRegistry
 
         s = self._system
+        turn_model = model or s.model
 
         try:
             agent_cls = AgentRegistry.get(agent_name)
@@ -138,7 +227,7 @@ class QueryOrchestrator:
 
         agent_tools = s.tools
         if tool_names:
-            agent_tools = self._build_tools(tool_names)
+            agent_tools = self._build_tools(tool_names, model=turn_model)
 
         ctx = AgentContext()
 
@@ -231,11 +320,22 @@ class QueryOrchestrator:
                 system_prompt_config=s.config.system_prompt,
             )
 
+        # Channel/voice turns have no TTY to answer ToolSpec.requires_confirmation
+        # prompts, so tools like shell_exec and git_commit hard-fail without a
+        # callback. When the operator disables confirmation enforcement, approve
+        # automatically — the same policy the managed-agent HTTP routes use.
+        # The default (enforce_tool_confirmation = true) keeps fail-closed.
+        if not getattr(s.config.security, "enforce_tool_confirmation", True):
+            params = inspect.signature(agent_cls.__init__).parameters
+            if "confirm_callback" in params:
+                agent_kwargs["interactive"] = True
+                agent_kwargs["confirm_callback"] = lambda _prompt: True
+
         try:
-            ag = agent_cls(s.engine, s.model, **agent_kwargs)
+            ag = agent_cls(s.engine, turn_model, **agent_kwargs)
         except TypeError:
             try:
-                ag = agent_cls(s.engine, s.model)
+                ag = agent_cls(s.engine, turn_model)
             except TypeError:
                 ag = agent_cls()
 
@@ -256,6 +356,27 @@ class QueryOrchestrator:
 
         s.bus.subscribe(EventType.INFERENCE_END, _on_inference_end)
 
+        streamed_sentences = {"count": 0}
+        run_kwargs: Dict[str, Any] = {}
+        if on_sentence is not None:
+
+            def _tracked_sentence(sentence: str) -> bool:
+                streamed_sentences["count"] += 1
+                return on_sentence(sentence)
+
+            # Only agents whose run() accepts **kwargs (or an explicit
+            # on_sentence) can stream; others silently keep the blocking path.
+            try:
+                run_params = inspect.signature(ag.run).parameters
+                accepts_sentence_cb = "on_sentence" in run_params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in run_params.values()
+                )
+            except (TypeError, ValueError):
+                accepts_sentence_cb = False
+            if accepts_sentence_cb:
+                run_kwargs["on_sentence"] = _tracked_sentence
+
         # Check trace_store (set at build time) instead of config.traces.enabled
         # because the shared config singleton can be mutated by other SystemBuilder
         # instances (e.g. the judge backend).
@@ -268,10 +389,10 @@ class QueryOrchestrator:
                     store=s.trace_store,
                     bus=s.bus,
                 )
-                result = collector.run(query, context=ctx)
+                result = collector.run(query, context=ctx, **run_kwargs)
                 s.trace_collector = collector
             else:
-                result = ag.run(query, context=ctx)
+                result = ag.run(query, context=ctx, **run_kwargs)
         finally:
             s.bus.unsubscribe(EventType.INFERENCE_END, _on_inference_end)
 
@@ -334,12 +455,15 @@ class QueryOrchestrator:
             ],
             "turns": getattr(result, "turns", 1),
             "metadata": getattr(result, "metadata", {}),
-            "model": s.model,
+            "model": turn_model,
             "engine": s.engine_key,
             "_telemetry": _telemetry,
+            "_streamed_audio": streamed_sentences["count"] > 0,
         }
 
-    def _build_tools(self, tool_names: List[str]) -> List[BaseTool]:
+    def _build_tools(
+        self, tool_names: List[str], model: Optional[str] = None
+    ) -> List[BaseTool]:
         """Build tool instances from tool names."""
         from openjarvis.core.registry import ToolRegistry
 
@@ -354,7 +478,7 @@ class QueryOrchestrator:
                 elif name == "llm":
                     from openjarvis.tools.llm_tool import LLMTool
 
-                    tools.append(LLMTool(s.engine, model=s.model))
+                    tools.append(LLMTool(s.engine, model=model or s.model))
                 elif name in {
                     "file_read",
                     "file_write",

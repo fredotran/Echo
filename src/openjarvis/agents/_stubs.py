@@ -11,12 +11,13 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from openjarvis.core.config import load_config
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.types import Conversation, Message, Role, ToolResult
 from openjarvis.engine._stubs import InferenceEngine
+from openjarvis.engine._stream_sync import generate_stream_sync
 
 _ALLOWED_ENGINE_OPTION_KEYS = frozenset({"num_ctx", "num_gpu"})
 
@@ -317,6 +318,62 @@ class BaseAgent(ABC):
 
         return result
 
+    def _generate_stream(
+        self,
+        messages: list[Message],
+        *,
+        on_sentence: Optional[Callable[[str], bool]] = None,
+        **extra_kwargs: Any,
+    ) -> dict:
+        """Streaming variant of :meth:`_generate` — same return shape.
+
+        Content tokens are pushed through *on_sentence* as soon as they form
+        a complete sentence so callers (voice channels) can start playback
+        before generation ends. The callback returning ``False`` stops the
+        stream early (e.g. barge-in). Falls back to ``generate()`` when the
+        engine cannot stream; see :func:`generate_stream_sync`.
+        """
+        if self._bus and not getattr(self._engine, "_publishes_events", False):
+            engine_id = getattr(self._engine, "engine_id", "")
+            self._bus.publish(
+                EventType.INFERENCE_START,
+                {"model": self._model, "engine": engine_id},
+            )
+
+        # Same allowlist merge as _generate: stored engine options are
+        # filtered, per-call kwargs (e.g. ``tools``) pass through unchanged.
+        gen_kwargs = {
+            key: value
+            for key, value in self._engine_options.items()
+            if key in _ALLOWED_ENGINE_OPTION_KEYS
+        }
+        gen_kwargs.update(extra_kwargs)
+
+        result = generate_stream_sync(
+            self._engine,
+            messages,
+            model=self._model,
+            temperature=self._temperature,
+            max_tokens=self._max_tokens,
+            on_sentence=on_sentence,
+            **gen_kwargs,
+        )
+
+        if self._bus and not getattr(self._engine, "_publishes_events", False):
+            usage = result.get("usage", {})
+            self._bus.publish(
+                EventType.INFERENCE_END,
+                {
+                    "model": self._model,
+                    "usage": usage,
+                    "content": result.get("content", ""),
+                    "tool_calls": result.get("tool_calls", []),
+                    "finish_reason": result.get("finish_reason", ""),
+                },
+            )
+
+        return result
+
     def _max_turns_result(
         self,
         tool_results: list[ToolResult],
@@ -343,11 +400,13 @@ class BaseAgent(ABC):
         messages: list,
         *,
         max_continuations: int = 2,
+        on_sentence: Optional[Callable[[str], bool]] = None,
     ) -> str:
         """Re-prompt on ``finish_reason == "length"`` to get complete output.
 
         Returns the concatenated content after up to *max_continuations*
-        follow-up generate calls.
+        follow-up generate calls. When *on_sentence* is provided the
+        continuations stream too, so speech keeps flowing.
         """
         content = result.get("content", "")
         finish_reason = result.get("finish_reason", "")
@@ -365,7 +424,10 @@ class BaseAgent(ABC):
                     content="Continue from where you left off.",
                 ),
             )
-            cont = self._generate(messages)
+            if on_sentence is not None:
+                cont = self._generate_stream(messages, on_sentence=on_sentence)
+            else:
+                cont = self._generate(messages)
             continuation = cont.get("content", "")
             content += continuation
             finish_reason = cont.get("finish_reason", "")

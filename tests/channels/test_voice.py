@@ -900,3 +900,98 @@ def test_llm_warmup_negative_keep_alive_skips_refresh(monkeypatch):
     channel._stop_event = NeverEvent()
     channel._warm_llm_loop()
     assert calls == ["-1"]
+
+
+# ---------------------------------------------------------------------------
+# Progressive (streamed) speech
+# ---------------------------------------------------------------------------
+
+
+def test_send_skips_audio_when_reply_was_streamed(monkeypatch):
+    """metadata.streamed_audio tells send() the sentences already played."""
+    channel, capture, stt, tts, played = _make_channel(monkeypatch)
+    channel.connect()
+    try:
+        ok = channel.send(
+            "voice",
+            "The full reply text.",
+            conversation_id="m1",
+            metadata={"streamed_audio": True},
+        )
+        assert ok is True
+        time.sleep(0.1)
+        assert tts.synthesized == []
+        assert not played.is_set()
+    finally:
+        channel.disconnect()
+
+
+def test_send_still_speaks_without_stream_flag(monkeypatch):
+    channel, capture, stt, tts, played = _make_channel(monkeypatch)
+    channel.connect()
+    try:
+        ok = channel.send(
+            "voice",
+            "Blocking reply.",
+            conversation_id="m1",
+            metadata={"streamed_audio": False},
+        )
+        assert ok is True
+        assert played.wait(timeout=5)
+        assert any("Blocking" in s for s in tts.synthesized)
+    finally:
+        channel.disconnect()
+
+
+def test_stream_sentence_spoken_and_send_does_not_repeat(monkeypatch):
+    """End-to-end turn: handler streams sentences via sentence_callback,
+    then send() with streamed_audio must not re-speak the reply."""
+    channel, capture, stt, tts, played = _make_channel(monkeypatch)
+    handled = threading.Event()
+
+    def handler(cm):
+        cb = channel.sentence_callback
+        assert cb is not None, "sentence_callback must be armed during a turn"
+        cb("First part of the answer.")
+        cb("Second part of the answer.")
+        handled.set()
+        channel.send(
+            cm.conversation_id,
+            "First part of the answer. Second part of the answer.",
+            conversation_id=cm.message_id,
+            metadata={"streamed_audio": True},
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    try:
+        _scripted_turn(capture)
+        assert handled.wait(timeout=5)
+        deadline = time.time() + 5
+        while len(tts.synthesized) < 2 and time.time() < deadline:
+            time.sleep(0.02)
+        # Exactly the two streamed sentences — the full reply was not repeated.
+        assert tts.synthesized == [
+            "First part of the answer.",
+            "Second part of the answer.",
+        ]
+        deadline = time.time() + 5
+        while channel.sentence_callback is not None and time.time() < deadline:
+            time.sleep(0.02)
+        assert channel.sentence_callback is None
+    finally:
+        channel.disconnect()
+
+
+def test_speak_stream_sentence_returns_false_on_abort(monkeypatch):
+    channel, capture, stt, tts, played = _make_channel(monkeypatch)
+    try:
+        assert channel._speak_stream_sentence("Hello there.") is True
+        assert any("Hello" in s for s in tts.synthesized)
+        assert channel.voice_state == VoiceState.SPEAKING
+
+        channel._speak_abort.set()
+        assert channel._speak_stream_sentence("More text.") is False
+        assert not any("More text" in s for s in tts.synthesized)
+    finally:
+        channel.disconnect()

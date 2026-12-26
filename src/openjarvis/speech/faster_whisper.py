@@ -37,10 +37,12 @@ class FasterWhisperBackend(SpeechBackend):
         model_size: str = "base",
         device: str = "auto",
         compute_type: str = "float16",
+        beam_size: int = 5,
     ) -> None:
         self._model_size = model_size
         self._device = device
         self._compute_type = compute_type
+        self._beam_size = beam_size
         self._model: Optional[WhisperModel] = None
         self._model_lock = threading.Lock()
         self._last_error: Optional[str] = None
@@ -140,13 +142,17 @@ class FasterWhisperBackend(SpeechBackend):
                         # conditions on its own previous noise-driven output.
                         "condition_on_previous_text": False,
                     }
+                    try:
+                        transcribe_params = signature(model.transcribe).parameters
+                    except (TypeError, ValueError):
+                        transcribe_params = {}
+                    # Older Faster-Whisper releases (and test doubles) may
+                    # lack these keywords — same guard for both.
+                    if self._beam_size and "beam_size" in transcribe_params:
+                        kwargs["beam_size"] = self._beam_size
                     if language:
                         kwargs["language"] = language
-                    # Older Faster-Whisper releases lack this keyword.
-                    if (
-                        hotwords
-                        and "hotwords" in signature(model.transcribe).parameters
-                    ):
+                    if hotwords and "hotwords" in transcribe_params:
                         kwargs["hotwords"] = hotwords
                     segments_iter, info = model.transcribe(tmp.name, **kwargs)
                     # The iterator is lazy: CUDA errors can occur during iteration.

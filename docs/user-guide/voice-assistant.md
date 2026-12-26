@@ -12,6 +12,7 @@ microphone (16 kHz)
   → utterance capture until silence
   → Faster-Whisper transcription (local)
   → JarvisSystem / agent / sessions / memory
+  → LLM reply streamed sentence by sentence
   → sentence-split, markup-free speech
   → Pocket TTS / Kokoro synthesis (local)
   → speaker
@@ -111,6 +112,9 @@ backend = "faster-whisper"
 model = "small"
 tts_backend = "pocket_tts"
 voice_speed = 1.0           # ignored by pocket_tts (no speed control)
+beam_size = 5               # whisper decode width; 1 = greedy, ~2-3x faster
+hotwords = ""               # comma-separated terms biased in transcription
+                            # (e.g. "Hydro, Ollama, ROS") — faster-whisper only
 ```
 
 Then pick **one** language variant — the voice and the Whisper language must

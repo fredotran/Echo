@@ -1040,3 +1040,148 @@ class TestOrchestratorLoopGuardPerRun:
             result = agent.run("What is 2+2?")
             assert result.tool_results[0].success is True
             assert result.tool_results[0].content == "4"
+
+
+# ---------------------------------------------------------------------------
+# Streaming generation (on_sentence)
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedStreamEngine:
+    """Engine whose ``stream_full`` pops one scripted chunk list per call."""
+
+    engine_id = "scripted-stream"
+
+    def __init__(self, scripts: list) -> None:
+        self._scripts = [list(s) for s in scripts]
+        self.stream_calls = 0
+        self.generate_calls = 0
+
+    def generate(self, messages, *, model, temperature=0.7, max_tokens=1024, **kw):
+        self.generate_calls += 1
+        return {
+            "content": "blocking fallback",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            "finish_reason": "stop",
+        }
+
+    async def stream(self, messages, *, model, **kw):
+        yield ""
+
+    async def stream_full(
+        self, messages, *, model, temperature=0.7, max_tokens=1024, **kw
+    ):
+        from openjarvis.engine._stubs import StreamChunk
+
+        idx = min(self.stream_calls, len(self._scripts) - 1)
+        self.stream_calls += 1
+        for chunk in self._scripts[idx]:
+            yield chunk
+
+    def list_models(self):
+        return ["test-model"]
+
+    def health(self):
+        return True
+
+
+class TestOrchestratorStreaming:
+    def test_final_answer_streams_sentences(self):
+        from openjarvis.engine._stubs import StreamChunk
+
+        engine = _ScriptedStreamEngine(
+            [
+                [
+                    StreamChunk(content="Hello there. "),
+                    StreamChunk(content="How can I help?"),
+                    StreamChunk(finish_reason="stop"),
+                ]
+            ]
+        )
+        agent = OrchestratorAgent(engine, "test-model", tools=[])
+        spoken: list[str] = []
+
+        result = agent.run("hi", on_sentence=spoken.append)
+
+        assert result.content == "Hello there. How can I help?"
+        assert spoken == ["Hello there.", "How can I help?"]
+        assert engine.stream_calls == 1
+        assert engine.generate_calls == 0
+
+    def test_tool_call_turn_still_executes(self):
+        from openjarvis.engine._stubs import StreamChunk
+
+        engine = _ScriptedStreamEngine(
+            [
+                # Turn 1: tool call, no content
+                [
+                    StreamChunk(
+                        tool_calls=[
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "function": {
+                                    "name": "calculator",
+                                    "arguments": '{"expression": "2+2"}',
+                                },
+                            }
+                        ]
+                    ),
+                    StreamChunk(finish_reason="tool_calls"),
+                ],
+                # Turn 2: final answer
+                [
+                    StreamChunk(content="The answer is 4."),
+                    StreamChunk(finish_reason="stop"),
+                ],
+            ]
+        )
+        agent = OrchestratorAgent(engine, "test-model", tools=[_CalculatorStub()])
+        spoken: list[str] = []
+
+        result = agent.run("what is 2+2?", on_sentence=spoken.append)
+
+        assert result.content == "The answer is 4."
+        assert spoken == ["The answer is 4."]
+        assert engine.stream_calls == 2
+        assert result.tool_results[0].content == "4"
+
+    def test_without_callback_uses_blocking_generate(self):
+        engine = MagicMock()
+        engine.engine_id = "mock"
+        engine.generate.return_value = {
+            "content": "blocking answer",
+            "usage": {},
+            "finish_reason": "stop",
+        }
+        agent = OrchestratorAgent(engine, "test-model", tools=[])
+
+        result = agent.run("hi")
+
+        assert result.content == "blocking answer"
+        engine.generate.assert_called_once()
+
+    def test_barge_in_callback_stops_generation(self):
+        from openjarvis.engine._stubs import StreamChunk
+
+        engine = _ScriptedStreamEngine(
+            [
+                [
+                    StreamChunk(content="First sentence. "),
+                    StreamChunk(content="Second sentence. "),
+                    StreamChunk(content="Third sentence."),
+                    StreamChunk(finish_reason="stop"),
+                ]
+            ]
+        )
+        agent = OrchestratorAgent(engine, "test-model", tools=[])
+
+        def abort_after_first(sentence: str) -> bool:
+            return sentence != "First sentence."
+
+        result = agent.run("hi", on_sentence=abort_after_first)
+
+        # Generation stopped after the first sentence; the partial content
+        # is still returned so the channel can finish bookkeeping.
+        assert result.content.startswith("First sentence.")
+        assert "Third sentence." not in result.content

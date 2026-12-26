@@ -418,6 +418,7 @@ class OrchestratorAgent(ToolUsingAgent):
         context: Optional[AgentContext] = None,
         **kwargs: Any,
     ) -> AgentResult:
+        on_sentence = kwargs.pop("on_sentence", None)
         self._emit_turn_start(input)
 
         # Build initial messages
@@ -446,7 +447,12 @@ class OrchestratorAgent(ToolUsingAgent):
             if openai_tools:
                 gen_kwargs["tools"] = openai_tools
 
-            result = self._generate(messages, **gen_kwargs)
+            if on_sentence is not None:
+                result = self._generate_stream(
+                    messages, on_sentence=on_sentence, **gen_kwargs
+                )
+            else:
+                result = self._generate(messages, **gen_kwargs)
 
             # Accumulate token usage
             usage = result.get("usage", {})
@@ -458,7 +464,9 @@ class OrchestratorAgent(ToolUsingAgent):
 
             # No tool calls -> check continuation, then final answer
             if not raw_tool_calls:
-                content = self._check_continuation(result, messages)
+                content = self._check_continuation(
+                    result, messages, on_sentence=on_sentence
+                )
                 content = self._strip_think_tags(content)
                 self._emit_turn_end(turns=turns, content_length=len(content))
                 return AgentResult(

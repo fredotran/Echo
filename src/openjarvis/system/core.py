@@ -147,6 +147,7 @@ class JarvisSystem:
         system_prompt: Optional[str] = None,
         operator_id: Optional[str] = None,
         prior_messages: Optional[List[Message]] = None,
+        on_sentence: Optional[Any] = None,
     ) -> Dict[str, Any]:
         return self._get_orchestrator().ask(
             query,
@@ -158,6 +159,7 @@ class JarvisSystem:
             system_prompt=system_prompt,
             operator_id=operator_id,
             prior_messages=prior_messages,
+            on_sentence=on_sentence,
         )
 
     def _detect_agent_intent(self, query: str) -> Optional[str]:
@@ -178,6 +180,7 @@ class JarvisSystem:
         system_prompt=None,
         operator_id=None,
         prior_messages=None,
+        on_sentence=None,
     ) -> Dict[str, Any]:
         return self._get_orchestrator()._run_agent(
             query,
@@ -189,6 +192,7 @@ class JarvisSystem:
             system_prompt=system_prompt,
             operator_id=operator_id,
             prior_messages=prior_messages,
+            on_sentence=on_sentence,
         )
 
     def wire_channel(self, channel_bridge: Any) -> None:
@@ -234,7 +238,13 @@ class JarvisSystem:
                     role = Role.USER
                 prior_msgs.append(Message(role=role, content=sm.content))
 
+            # Channels may expose a progressive-speech hook (e.g. the voice
+            # channel speaks each sentence as the LLM streams it); other
+            # channels simply lack the attribute and get blocking replies.
+            sentence_cb = getattr(channel_bridge, "sentence_callback", None)
+
             reply = ""
+            streamed_audio = False
             try:
                 if _system.agent_name and _system.agent_name != "none":
                     result = _system.ask(
@@ -242,15 +252,19 @@ class JarvisSystem:
                         context=False,
                         agent=_system.agent_name,
                         prior_messages=prior_msgs,
+                        on_sentence=sentence_cb,
                     )
                     reply = result.get("content", "")
+                    streamed_audio = bool(result.get("_streamed_audio"))
                 else:
                     result = _system.ask(
                         cm.content,
                         context=False,
                         prior_messages=prior_msgs,
+                        on_sentence=sentence_cb,
                     )
                     reply = result.get("content", "")
+                    streamed_audio = bool(result.get("_streamed_audio"))
             except Exception:
                 logger.exception("Channel message handler error")
                 reply = "Sorry, I encountered an error processing your message."
@@ -283,11 +297,12 @@ class JarvisSystem:
                     # the type label as the destination produced HTTP 400s
                     # (#515) and using the channel id as a reply reference
                     # produced MESSAGE_REFERENCE_UNKNOWN_MESSAGE (#516).
-                    channel_bridge.send(
-                        cm.conversation_id,
-                        reply,
-                        conversation_id=getattr(cm, "message_id", ""),
-                    )
+                    send_kwargs: Dict[str, Any] = {
+                        "conversation_id": getattr(cm, "message_id", "")
+                    }
+                    if streamed_audio:
+                        send_kwargs["metadata"] = {"streamed_audio": True}
+                    channel_bridge.send(cm.conversation_id, reply, **send_kwargs)
                 except Exception:
                     logger.exception("Channel send error")
 

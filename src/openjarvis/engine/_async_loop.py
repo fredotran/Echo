@@ -28,6 +28,10 @@ class AsyncLoopRunner:
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         return future.result()
 
+    def submit(self, coro: Any) -> Any:
+        """Schedule *coro* without blocking; returns a cancellable Future."""
+        return asyncio.run_coroutine_threadsafe(coro, self._loop)
+
     def shutdown(self) -> None:
         if self._loop.is_closed():
             return

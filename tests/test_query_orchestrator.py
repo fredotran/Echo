@@ -205,3 +205,95 @@ class TestRunAgentPersonaWiring:
         seen = self._run("", "configured prompt")
         assert seen["system_prompt"] == ""
         assert seen["prompt_builder"] is None
+
+
+class _StreamFakeEngine(_FakeEngine):
+    """Engine whose ``stream_full`` yields the reply content in two chunks."""
+
+    async def stream_full(self, messages, *, model, temperature, max_tokens, **kw):
+        from openjarvis.engine._stubs import StreamChunk
+
+        content = self._reply.get("content", "")
+        mid = max(1, len(content) // 2)
+        yield StreamChunk(content=content[:mid])
+        yield StreamChunk(content=content[mid:])
+        yield StreamChunk(finish_reason="stop")
+
+
+class TestAskStreaming:
+    def test_direct_engine_streams_sentences(self):
+        engine = _StreamFakeEngine({"content": "Hello world. Bye now."})
+        system = _FakeSystem(engine=engine, agent_name="none")
+        orchestrator = QueryOrchestrator(system)
+        spoken: List[str] = []
+
+        result = orchestrator.ask("hi", context=False, on_sentence=spoken.append)
+
+        assert result["content"] == "Hello world. Bye now."
+        assert result["_streamed_audio"] is True
+        assert spoken == ["Hello world.", "Bye now."]
+        # Streaming path used — blocking generate never called.
+        assert engine.calls == []
+
+    def test_direct_engine_without_callback_stays_blocking(self):
+        engine = _FakeEngine({"content": "plain"})
+        system = _FakeSystem(engine=engine, agent_name="none")
+        orchestrator = QueryOrchestrator(system)
+
+        result = orchestrator.ask("hi", context=False)
+
+        assert result["content"] == "plain"
+        assert "_streamed_audio" not in result
+        assert len(engine.calls) == 1
+
+    def test_run_agent_forwards_on_sentence_to_run(self):
+        seen: Dict[str, Any] = {}
+
+        class _Agent:
+            def __init__(self, engine, model, **_):
+                pass
+
+            def run(self, *args, **kwargs):
+                seen.update(kwargs)
+                return AgentResult(content="hi", turns=1)
+
+        system = _FakeSystem()
+        system.config.agent.system_prompt = ""
+        orch = QueryOrchestrator(system)
+        with patch("openjarvis.core.registry.AgentRegistry.get", return_value=_Agent):
+            result = orch._run_agent(
+                "hi",
+                [Message(role=Role.USER, content="hi")],
+                "orchestrator",
+                None,
+                0.7,
+                1024,
+                on_sentence=lambda s: True,
+            )
+
+        assert callable(seen.get("on_sentence"))
+        # The agent never emitted a sentence, so the channel must still
+        # speak the full reply.
+        assert result["_streamed_audio"] is False
+
+    def test_run_agent_without_callback_has_no_stream_flag_sentences(self):
+        class _Agent:
+            def __init__(self, engine, model, **_):
+                pass
+
+            def run(self, *args, **kwargs):
+                return AgentResult(content="hi", turns=1)
+
+        system = _FakeSystem()
+        orch = QueryOrchestrator(system)
+        with patch("openjarvis.core.registry.AgentRegistry.get", return_value=_Agent):
+            result = orch._run_agent(
+                "hi",
+                [Message(role=Role.USER, content="hi")],
+                "orchestrator",
+                None,
+                0.7,
+                1024,
+            )
+
+        assert result["_streamed_audio"] is False

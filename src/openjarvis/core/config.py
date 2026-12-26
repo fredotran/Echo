@@ -608,6 +608,8 @@ class IntelligenceConfig:
 
     default_model: str = ""
     # Optional per-CLI preset (used when ``-m`` omitted or ``-m smart``).
+    # ``model_code`` / ``model_long`` are also used by QueryOrchestrator to
+    # escalate complex turns (see system/orchestrator.py).
     model_chat: str = ""
     model_short: str = ""
     model_long: str = ""
@@ -1710,6 +1712,12 @@ class SpeechConfig:
     tts_backend: str = "kokoro"
     voice_id: str = "bm_george"
     voice_speed: float = 1.0
+    # faster-whisper decode width; 1 (greedy) is ~2-3x faster with little
+    # accuracy loss on short voice commands. 0/empty keeps the backend default.
+    beam_size: int = 5
+    # Comma-separated terms biased during transcription (assistant name,
+    # technical vocabulary). Only used by backends that support hotwords.
+    hotwords: str = ""
 
 
 @dataclass(slots=True)
