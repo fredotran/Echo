@@ -45,6 +45,11 @@ _MIN_SPEECH_CHUNK_CHARS = 20
 # assistant's own voice decaying in the room cannot trigger a new turn.
 _POST_PLAYBACK_GATE_SECONDS = 0.4
 
+# After a barge-in the reply was cut mid-sentence: only the acoustic tail of
+# the aborted stream needs muting — the follow-up command must be heard from
+# its first syllable, so the gate is much shorter than a full playback's.
+_BARGE_TAIL_GATE_SECONDS = 0.15
+
 
 class VoiceState(str, Enum):
     """States of the always-on voice loop."""
@@ -139,6 +144,17 @@ class VoiceChannel(BaseChannel):
         self._start_error: Optional[str] = None
         self._thread: Optional[threading.Thread] = None
         self._playback_lock = threading.Lock()
+        self._wake_lock = threading.RLock()
+
+        # Barge-in state: while SPEAKING, a dedicated thread feeds mic frames
+        # to the wake detector; a detection sets _speak_abort and aborts the
+        # active PortAudio stream so the reply stops almost immediately.
+        self._speak_abort = threading.Event()
+        self._interrupted_at = 0.0
+        self._active_output: Any = None
+        self._barge_thread: Optional[threading.Thread] = None
+        self._barge_stop = threading.Event()
+        self._barge_started_at = 0.0
 
         self._input_gate_until = 0.0
         frame_seconds = 0.08  # 1280 samples at 16 kHz
@@ -178,6 +194,8 @@ class VoiceChannel(BaseChannel):
     def disconnect(self) -> None:
         """Stop listening and release the microphone."""
         self._stop_event.set()
+        self._speak_abort.set()
+        self._stop_barge_listener()
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=5)
@@ -208,6 +226,8 @@ class VoiceChannel(BaseChannel):
             return False
         with self._playback_lock:
             self._set_state(VoiceState.SPEAKING)
+            self._speak_abort.clear()
+            self._start_barge_listener()
             try:
                 self._speak(content)
                 ok = True
@@ -215,7 +235,20 @@ class VoiceChannel(BaseChannel):
                 logger.exception("Voice playback failed")
                 ok = False
             finally:
-                self._gate_input(_POST_PLAYBACK_GATE_SECONDS)
+                self._stop_barge_listener()
+                # A barge-in cuts the reply short: the follow-up command must
+                # not be eaten by the anti-feedback gate. The gate is anchored
+                # to the moment playback was actually cut — synthesis teardown
+                # can take hundreds of ms and would otherwise mute the start
+                # of the command.
+                if self._speak_abort.is_set():
+                    remaining = (
+                        self._interrupted_at + _BARGE_TAIL_GATE_SECONDS - time.time()
+                    )
+                    if remaining > 0:
+                        self._gate_input(remaining)
+                else:
+                    self._gate_input(_POST_PLAYBACK_GATE_SECONDS)
                 self._publish_sent(channel, content, conversation_id)
                 # When send() runs on an external thread (notifications), the
                 # voice loop is not there to pick the next state.
@@ -334,6 +367,15 @@ class VoiceChannel(BaseChannel):
         )
         try:
             while not self._stop_event.is_set():
+                if (
+                    self._state == VoiceState.SPEAKING
+                    and self._barge_thread is not None
+                    and self._barge_thread.is_alive()
+                ):
+                    # The barge-in listener owns the microphone while we
+                    # speak; frames it does not use would be gated anyway.
+                    self._stop_event.wait(0.05)
+                    continue
                 try:
                     pcm, captured_at = capture.read(timeout=0.5)
                 except queue.Empty:
@@ -353,8 +395,10 @@ class VoiceChannel(BaseChannel):
 
     def _feed_idle(self, pcm: bytes) -> None:
         self._preroll.append(pcm)
+        wake = self._get_wake()
         try:
-            detection = self._get_wake().process(pcm)
+            with self._wake_lock:
+                detection = wake.process(pcm)
         except Exception as exc:
             logger.error("Wake word backend error: %s", exc)
             self._state = VoiceState.ERROR
@@ -365,7 +409,8 @@ class VoiceChannel(BaseChannel):
         logger.info(
             "Wake word detected: %s (score %.2f)", detection.model, detection.score
         )
-        self._get_wake().reset()
+        with self._wake_lock:
+            wake.reset()
         self._begin_listening(follow_up=False)
         if self._voice_cfg.acknowledgement_beep:
             self._beep()
@@ -414,7 +459,8 @@ class VoiceChannel(BaseChannel):
 
     def _enter_idle(self) -> None:
         try:
-            self._get_wake().reset()
+            with self._wake_lock:
+                self._get_wake().reset()
         except Exception:
             logger.debug("Wake reset failed", exc_info=True)
         self._follow_up = False
@@ -458,6 +504,85 @@ class VoiceChannel(BaseChannel):
             self._begin_listening(follow_up=True)
         else:
             self._enter_idle()
+
+    # -- barge-in (interrupting playback with the wake word) ----------------------
+
+    def _start_barge_listener(self) -> None:
+        """Spawn the wake-word monitor that lets the user cut speech short."""
+        if not self._voice_cfg.barge_in:
+            return
+        if self._barge_thread is not None and self._barge_thread.is_alive():
+            return
+        capture = self._capture
+        wake = self._wake_backend
+        if capture is None or wake is None:
+            return
+        self._barge_started_at = time.time()
+        self._barge_stop.clear()
+        self._barge_thread = threading.Thread(
+            target=self._barge_listen, name="voice-barge-in", daemon=True
+        )
+        self._barge_thread.start()
+
+    def _stop_barge_listener(self) -> None:
+        """Stop the monitor and wait for it to release the microphone."""
+        self._barge_stop.set()
+        thread = self._barge_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=0.5)
+        self._barge_thread = None
+
+    def _barge_listen(self) -> None:
+        """Feed live mic frames to the wake detector until speech ends.
+
+        Runs only while :attr:`VoiceState.SPEAKING`. Frames already queued
+        when playback started (captured before ``_barge_started_at``, e.g.
+        the user talking while the agent was still thinking) are drained
+        without being scored, so stale audio cannot fake an interruption.
+        """
+        capture = self._capture
+        wake = self._wake_backend
+        started_at = self._barge_started_at
+        try:
+            while not self._barge_stop.is_set() and self._state == VoiceState.SPEAKING:
+                try:
+                    pcm, captured_at = capture.read(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if captured_at < started_at:
+                    continue
+                with self._wake_lock:
+                    detection = wake.process(pcm)
+                    if detection is not None:
+                        wake.reset()
+                if detection is None:
+                    continue
+                logger.info(
+                    "Barge-in: wake word during playback (score %.2f)",
+                    detection.score,
+                )
+                self._request_interrupt()
+                return
+        except Exception:
+            logger.debug("Barge-in listener stopped", exc_info=True)
+
+    def _request_interrupt(self) -> None:
+        """Cut the current utterance as soon as possible.
+
+        Sets the abort flag polled by the playback loops — ``play_wav``
+        notices it at the next ~100 ms chunk boundary and discards its
+        buffer on close — and aborts the active streaming ``OutputStream``
+        immediately. ``_interrupted_at`` anchors the post-playback input
+        gate to the moment the audio actually stopped.
+        """
+        self._speak_abort.set()
+        self._interrupted_at = time.time()
+        stream = self._active_output
+        if stream is not None:
+            try:
+                stream.abort()
+            except Exception:
+                logger.debug("Barge-in stream abort failed", exc_info=True)
 
     # -- speech in/out ------------------------------------------------------------
 
@@ -506,14 +631,21 @@ class VoiceChannel(BaseChannel):
         for chunk in split_for_speech(speakable_text(text)):
             if not chunk:
                 continue
+            if self._speak_abort.is_set():
+                break
             if stream_fn is not None:
                 self._speak_chunk_stream(stream_fn, chunk, synth_kwargs, output_device)
             else:
                 result = tts.synthesize(chunk, **synth_kwargs)
+                if self._speak_abort.is_set():
+                    # Interrupted while this chunk was being synthesized —
+                    # don't start playing audio the user already cut.
+                    break
                 play_wav(
                     result.audio,
                     sample_rate=result.sample_rate,
                     device=output_device,
+                    abort_event=self._speak_abort,
                 )
 
     def _speak_chunk_stream(
@@ -543,14 +675,41 @@ class VoiceChannel(BaseChannel):
             if key in ("voice_id", "speed")
         }
         sample_rate, chunks = stream_fn(text, **stream_kwargs)
-        with sd.OutputStream(
-            samplerate=sample_rate,
-            channels=1,
-            dtype="float32",
-            device=output_device,
-        ) as out:
-            for pcm in chunks:
-                out.write(pcm)
+        try:
+            with sd.OutputStream(
+                samplerate=sample_rate,
+                channels=1,
+                dtype="float32",
+                device=output_device,
+            ) as out:
+                self._active_output = out
+                try:
+                    for pcm in chunks:
+                        if self._speak_abort.is_set():
+                            break
+                        out.write(pcm)
+                except Exception:
+                    # An abort from another thread can surface as a PortAudio
+                    # error on the blocked write; anything else is a real
+                    # playback failure and must propagate.
+                    if not self._speak_abort.is_set():
+                        raise
+                finally:
+                    self._active_output = None
+                    if self._speak_abort.is_set():
+                        try:
+                            out.abort()
+                        except Exception:
+                            pass
+        finally:
+            # Release the TTS generator promptly instead of leaving it
+            # suspended until garbage collection.
+            close = getattr(chunks, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
 
     def _beep(self) -> None:
         """Short acknowledgement tone after a wake word detection."""

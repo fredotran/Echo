@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import threading
 import wave
 from pathlib import Path
 
@@ -118,12 +119,20 @@ def play_wav(
     audio: bytes,
     sample_rate: int = 24000,
     device: str | None = None,
+    *,
+    abort_event: threading.Event | None = None,
 ) -> None:
     """Play raw WAV bytes through the output device.
 
     If the bytes are a valid WAV file, sample rate is read from the header;
     otherwise ``sample_rate`` is used as a fallback. ``device`` is a
     sounddevice output device name or index; ``None`` uses the default.
+
+    When ``abort_event`` (a :class:`threading.Event`) is given, playback goes
+    through a chunked ``OutputStream`` that stops writing as soon as the event
+    is set and discards the buffered tail on close — this is what lets the
+    voice channel cut a reply short on a barge-in. Without it the historical
+    ``sd.play``/``sd.wait`` path is used, which cannot be interrupted.
     """
     try:
         import numpy as np
@@ -148,8 +157,40 @@ def play_wav(
         )
         sr = sample_rate
 
-    sd.play(data, sr, device=device)
-    sd.wait()
+    if abort_event is None:
+        sd.play(data, sr, device=device)
+        sd.wait()
+        return
+
+    data = np.asarray(data, dtype=np.float32)
+    if data.ndim == 2:
+        data = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0]
+    data = np.ascontiguousarray(data.reshape(-1))
+    if data.size == 0:
+        return
+
+    # ~100 ms per write keeps the abort check frequent without thrashing
+    # PortAudio; a blocked write returns long before the chunk is consumed.
+    chunk = max(1, int(sr * 0.1))
+    with sd.OutputStream(
+        samplerate=sr,
+        channels=1,
+        dtype="float32",
+        device=device,
+    ) as out:
+        try:
+            for offset in range(0, data.size, chunk):
+                if abort_event.is_set():
+                    break
+                out.write(data[offset : offset + chunk])
+        finally:
+            if abort_event.is_set():
+                # __exit__ stops (drains) before closing; abort discards the
+                # buffered tail so the interruption is actually immediate.
+                try:
+                    out.abort()
+                except Exception:
+                    pass
 
 
 __all__ = ["play_audio_file", "play_wav", "record_until_silence"]

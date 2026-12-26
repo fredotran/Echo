@@ -319,12 +319,15 @@ def test_config_section_parses(tmp_path):
         'wake_model_path = "~/hydro.onnx"\n'
         "wake_threshold = 0.7\n"
         "silence_seconds = 0.9\n"
+        "barge_in = false\n"
     )
     config = load_config(path=config_file)
     assert config.channel.voice.assistant_name == "Hydro"
     assert config.channel.voice.wake_model_path == "~/hydro.onnx"
     assert config.channel.voice.wake_threshold == pytest.approx(0.7)
     assert config.channel.voice.silence_seconds == pytest.approx(0.9)
+    assert config.channel.voice.barge_in is False
+    assert VoiceChannelConfig().barge_in is True
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +365,7 @@ class FakeOutputStream:
         self.kwargs = kwargs
         self.writes: list = []
         self.closed = False
+        self.aborted = False
         FakeOutputStream.instances.append(self)
 
     def __enter__(self):
@@ -372,6 +376,9 @@ class FakeOutputStream:
 
     def write(self, pcm):
         self.writes.append(pcm)
+
+    def abort(self):
+        self.aborted = True
 
 
 def _fake_sounddevice(monkeypatch):
@@ -422,3 +429,216 @@ def test_speak_falls_back_to_play_wav_without_streaming(monkeypatch):
     channel._speak("Une seule phrase suffisamment longue pour tenir.")
     assert tts.synthesized
     assert played.wait(timeout=1)
+
+
+# ---------------------------------------------------------------------------
+# Barge-in: saying the wake word while Hydro speaks cuts the reply short
+# ---------------------------------------------------------------------------
+
+
+def _wait_for_barge_listener(channel, timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        thread = channel._barge_thread
+        if thread is not None and thread.is_alive():
+            return
+        time.sleep(0.01)
+    raise AssertionError("barge-in listener never started")
+
+
+def test_barge_in_wake_word_interrupts_reply(monkeypatch):
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch, follow_up_seconds=15.0
+    )
+
+    def blocking_play(*args, **kwargs):
+        played.set()
+        channel._speak_abort.wait(timeout=5)
+
+    monkeypatch.setattr("openjarvis.speech.voice_io.play_wav", blocking_play)
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "Première réponse assez longue pour être découpée. "
+            "Deuxième phrase également suffisamment longue pour compter.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)
+
+    _wait_for_barge_listener(channel)
+    time.sleep(0.05)  # let the listener drain to live audio
+    capture.feed(WAKE)
+
+    deadline = time.time() + 5
+    while channel.voice_state != VoiceState.LISTENING and time.time() < deadline:
+        time.sleep(0.02)
+    channel.disconnect()
+
+    assert played.is_set()
+    assert channel._speak_abort.is_set()
+    assert channel.voice_state == VoiceState.LISTENING
+    # The reply was cut during its first sentence: the second was never
+    # synthesized, and the follow-up window is open for the next command.
+    assert len(tts.synthesized) == 1
+    assert stt.calls == 1
+
+
+def test_barge_in_ignores_audio_queued_before_playback(monkeypatch):
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch, follow_up_seconds=15.0
+    )
+    release = threading.Event()
+
+    def gated_play(*args, **kwargs):
+        played.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr("openjarvis.speech.voice_io.play_wav", gated_play)
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "Réponse assez longue pour être parlée tout ce temps.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)
+
+    _wait_for_barge_listener(channel)
+    # A wake word captured before playback started (e.g. spoken while the
+    # agent was still thinking) must not count as an interruption.
+    capture.feed(WAKE, ts=time.time() - 60)
+    time.sleep(0.5)
+    assert not channel._speak_abort.is_set()
+
+    release.set()
+    deadline = time.time() + 5
+    while channel.voice_state == VoiceState.SPEAKING and time.time() < deadline:
+        time.sleep(0.02)
+    assert played.is_set()
+    assert not channel._speak_abort.is_set()
+    channel.disconnect()
+
+
+def test_barge_in_can_be_disabled(monkeypatch):
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch, barge_in=False, follow_up_seconds=15.0
+    )
+    release = threading.Event()
+
+    def gated_play(*args, **kwargs):
+        played.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr("openjarvis.speech.voice_io.play_wav", gated_play)
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "Réponse assez longue pour être parlée tout ce temps.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)
+
+    assert played.wait(timeout=5)
+    assert channel.voice_state == VoiceState.SPEAKING
+    assert channel._barge_thread is None
+
+    capture.feed(WAKE)
+    time.sleep(0.4)
+    assert not channel._speak_abort.is_set()
+
+    release.set()
+    channel.disconnect()
+    assert played.is_set()
+
+
+def test_request_interrupt_aborts_active_output_stream(monkeypatch):
+    channel, *_ = _make_channel(monkeypatch)
+    stream = Mock()
+    channel._active_output = stream
+
+    channel._request_interrupt()
+
+    assert channel._speak_abort.is_set()
+    stream.abort.assert_called_once()
+
+
+def test_request_interrupt_without_stream_sets_flag_and_timestamp(monkeypatch):
+    channel, *_ = _make_channel(monkeypatch)
+    before = time.time()
+
+    channel._request_interrupt()
+
+    assert channel._speak_abort.is_set()
+    assert channel._interrupted_at >= before
+    assert channel._active_output is None
+
+
+def test_speak_stream_aborts_mid_playback(monkeypatch):
+    _fake_sounddevice(monkeypatch)
+    channel, _, _, _, _ = _make_channel(monkeypatch)
+    tts = FakeStreamingTTS()
+    channel._tts_backend = tts
+
+    writes = []
+
+    def write(self, pcm):
+        writes.append(pcm)
+        if len(writes) == 1:
+            channel._speak_abort.set()
+
+    monkeypatch.setattr(FakeOutputStream, "write", write)
+
+    channel._speak(
+        "Une phrase assez longue pour être parlée. "
+        "Une deuxième phrase également assez longue pour compter."
+    )
+
+    stream = FakeOutputStream.instances[0]
+    assert len(writes) == 1  # playback stopped after the first audio chunk
+    assert stream.aborted
+    assert stream.closed
+    assert len(FakeOutputStream.instances) == 1  # second sentence never opened
+    assert len(tts.streamed) == 1
+
+
+def test_play_wav_honors_abort_event(monkeypatch):
+    """play_wav's interruptible path must stop writing once the event is set."""
+    import sys
+    import threading
+    from types import SimpleNamespace
+
+    import openjarvis.speech.voice_io as voice_io
+
+    FakeOutputStream.instances = []
+    monkeypatch.setitem(
+        sys.modules, "sounddevice", SimpleNamespace(OutputStream=FakeOutputStream)
+    )
+
+    abort = threading.Event()
+    writes = []
+
+    def write(self, pcm):
+        writes.append(pcm)
+        if len(writes) == 1:
+            abort.set()
+
+    monkeypatch.setattr(FakeOutputStream, "write", write)
+
+    # Not a valid WAV → raw int16 PCM fallback; 20000 samples > one 0.1 s
+    # chunk at 24 kHz, so a second chunk would be written without the abort.
+    voice_io.play_wav(b"\x01\x00" * 20000, sample_rate=24000, abort_event=abort)
+
+    stream = FakeOutputStream.instances[0]
+    assert len(writes) == 1
+    assert stream.closed

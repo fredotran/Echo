@@ -1439,6 +1439,10 @@ class VoiceChannelConfig:
     follow_up_seconds: float = 15.0  # reply window without repeating the wake word
     acknowledgement_beep: bool = True
     strip_wake_word: bool = True  # drop a leading wake word from the transcript
+    # Saying the wake word while Hydro speaks cuts the reply short and opens
+    # the follow-up listening window. Without acoustic echo cancellation the
+    # TTS voice itself can occasionally trigger this — set to false to disable.
+    barge_in: bool = True
 
 
 @dataclass

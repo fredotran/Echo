@@ -100,6 +100,7 @@ follow_up_seconds = 15.0    # reply window without repeating the wake word
 startup_timeout_seconds = 8.0
 max_utterance_seconds = 30.0
 acknowledgement_beep = true
+barge_in = true             # say the wake word mid-reply to interrupt it
 
 [speech]
 backend = "faster-whisper"
@@ -167,8 +168,14 @@ text channels.
 
 - **No self-triggering.** While Hydro speaks, incoming audio is ignored and
   frames captured during playback are discarded by timestamp, so the
-  assistant cannot answer its own voice. Interrupting Hydro mid-reply
-  (barge-in) is not supported yet.
+  assistant cannot answer its own voice.
+- **Interrupting (barge-in).** Say the wake word while Hydro is speaking to
+  cut the reply short — playback stops within a few hundred milliseconds and
+  the follow-up window opens for your next command, like a real conversation.
+  Set `barge_in = false` to disable. Because there is no acoustic echo
+  cancellation, a reply that itself contains the wake word (or a voice the
+  detector confuses with yours) can cut playback early — disable barge-in or
+  raise `wake_threshold` if that happens.
 - **Follow-ups.** After a reply you have `follow_up_seconds` to answer back
   without repeating the wake word.
 - **Acknowledgement.** A short beep confirms the wake word was heard; set
