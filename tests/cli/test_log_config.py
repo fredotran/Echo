@@ -25,6 +25,10 @@ class TestSetupLogging:
         assert isinstance(logger, logging.Logger)
         assert logger.name == "openjarvis"
 
+    def test_openjarvis_logger_does_not_propagate(self):
+        logger = setup_logging(verbose=False, quiet=False)
+        assert logger.propagate is False
+
     def test_log_file_handler_on_verbose(self, tmp_path):
         log_file = tmp_path / "cli.log"
         logger = setup_logging(verbose=True, quiet=False, log_file=log_file)

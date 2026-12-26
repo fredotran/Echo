@@ -44,6 +44,7 @@ def setup_logging(
     The configured ``openjarvis`` logger.
     """
     logger = logging.getLogger("openjarvis")
+    logger.propagate = False
 
     # Clear existing handlers to avoid duplication across calls
     logger.handlers.clear()

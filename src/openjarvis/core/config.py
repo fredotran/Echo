@@ -613,6 +613,9 @@ class IntelligenceConfig:
     model_long: str = ""
     model_code: str = ""
     fallback_model: str = ""
+    # Ordered fallback candidates tried when ``default_model`` is unavailable.
+    # ``fallback_model`` is appended after these for backward compatibility.
+    fallback_models: List[str] = field(default_factory=list)
     model_path: str = ""  # Local weights (HF repo, GGUF file, etc.)
     checkpoint_path: str = ""  # Checkpoint/adapter path
     quantization: str = "none"  # none, fp8, int8, int4, gguf_q4, gguf_q8
@@ -625,6 +628,28 @@ class IntelligenceConfig:
     top_k: int = 40
     repetition_penalty: float = 1.0
     stop_sequences: str = ""  # Comma-separated stop strings
+
+    @property
+    def fallback_chain(self) -> List[str]:
+        """Ordered fallback candidates: ``fallback_models`` then ``fallback_model``.
+
+        Tolerates ``fallback_models`` being a plain string (TOML scalar or
+        comma-separated) as well as a list. Empty entries are dropped and
+        duplicates keep their first position.
+        """
+        raw = self.fallback_models
+        if isinstance(raw, str):
+            items = [part.strip() for part in raw.split(",")]
+        elif isinstance(raw, (list, tuple)):
+            items = [str(m).strip() for m in raw]
+        else:
+            items = []
+        chain: List[str] = []
+        for candidate in [*items, self.fallback_model]:
+            candidate = (candidate or "").strip()
+            if candidate and candidate not in chain:
+                chain.append(candidate)
+        return chain
 
 
 @dataclass(slots=True)
