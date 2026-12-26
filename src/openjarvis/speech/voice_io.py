@@ -114,11 +114,16 @@ def play_audio_file(path: str | Path) -> None:
         sd.stop()
 
 
-def play_wav(audio: bytes, sample_rate: int = 24000) -> None:
-    """Play raw WAV bytes through the default output device.
+def play_wav(
+    audio: bytes,
+    sample_rate: int = 24000,
+    device: str | None = None,
+) -> None:
+    """Play raw WAV bytes through the output device.
 
     If the bytes are a valid WAV file, sample rate is read from the header;
-    otherwise ``sample_rate`` is used as a fallback.
+    otherwise ``sample_rate`` is used as a fallback. ``device`` is a
+    sounddevice output device name or index; ``None`` uses the default.
     """
     try:
         import numpy as np
@@ -143,7 +148,7 @@ def play_wav(audio: bytes, sample_rate: int = 24000) -> None:
         )
         sr = sample_rate
 
-    sd.play(data, sr)
+    sd.play(data, sr, device=device)
     sd.wait()
 
 

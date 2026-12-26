@@ -487,6 +487,8 @@ class VoiceChannel(BaseChannel):
         )
         from openjarvis.speech.voice_io import play_wav
 
+        output_device = self._voice_cfg.output_device or None
+
         tts = self._get_tts()
         if tts is None:
             raise RuntimeError(
@@ -504,7 +506,11 @@ class VoiceChannel(BaseChannel):
             if not chunk:
                 continue
             result = tts.synthesize(chunk, **synth_kwargs)
-            play_wav(result.audio, sample_rate=result.sample_rate)
+            play_wav(
+                result.audio,
+                sample_rate=result.sample_rate,
+                device=output_device,
+            )
 
     def _beep(self) -> None:
         """Short acknowledgement tone after a wake word detection."""
@@ -516,7 +522,7 @@ class VoiceChannel(BaseChannel):
             duration = 0.12
             t = np.linspace(0, duration, int(sample_rate * duration), endpoint=False)
             tone = (0.2 * np.sin(2 * np.pi * 880 * t)).astype("float32")
-            sd.play(tone, sample_rate)
+            sd.play(tone, sample_rate, device=self._voice_cfg.output_device or None)
             sd.wait()
         except Exception:
             logger.debug("Acknowledgement beep failed", exc_info=True)
