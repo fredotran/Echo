@@ -6,6 +6,7 @@ the LLM (narrative synthesis), and text_to_speech (audio generation).
 
 from __future__ import annotations
 
+import inspect
 import json
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,16 @@ def _load_persona(persona_name: str) -> str:
     return ""
 
 
+# Parameters ToolUsingAgent.__init__ actually accepts. This class takes
+# ``*args``/``**kwargs`` so the agent executor can inject state and tuning
+# keys, but the parent constructor is strict: an unknown key used to trigger
+# the executor's bare-constructor fallback, silently discarding tools,
+# system_prompt and prompt_builder. Filtering here keeps those wirings.
+_TOOL_USING_AGENT_PARAMS = frozenset(
+    inspect.signature(ToolUsingAgent.__init__).parameters
+) - {"self"}
+
+
 @AgentRegistry.register("morning_digest")
 class MorningDigestAgent(ToolUsingAgent):
     """Pre-compute a daily digest from configured data sources."""
@@ -57,6 +68,14 @@ class MorningDigestAgent(ToolUsingAgent):
         self._tts_backend = kwargs.pop("tts_backend", "cartesia")
         self._digest_store_path = kwargs.pop("digest_store_path", "")
         self._honorific = kwargs.pop("honorific", "sir")
+        # Drop keys ToolUsingAgent cannot accept (operator_id, session_store,
+        # retrieval_strategy, ...) instead of letting them reach the strict
+        # parent constructor.
+        kwargs = {
+            name: value
+            for name, value in kwargs.items()
+            if name in _TOOL_USING_AGENT_PARAMS
+        }
         super().__init__(*args, **kwargs)
 
     def _build_system_prompt(self) -> str:

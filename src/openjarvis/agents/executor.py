@@ -35,6 +35,35 @@ _MAX_RETRIES = 3
 # on an agent still wins.
 _AGENT_TICK_DEFAULT_MODEL = "gemma4:31b"
 
+# Agent-config keys forwarded to the agent constructor when its signature
+# accepts them. Everything else in config_json (model, tools, instruction,
+# schedule_*, budgets, ...) is consumed by the executor itself. Without this
+# passthrough, tuning like max_turns/temperature or the morning_digest
+# persona/timezone/tts settings was stored in agents.db but silently ignored,
+# so every tick ran on class defaults.
+_AGENT_CONFIG_PASSTHROUGH_KEYS = frozenset(
+    {
+        "max_turns",
+        "temperature",
+        "max_tokens",
+        "memory_extraction",
+        "observation_compression",
+        "retrieval_strategy",
+        "task_decomposition",
+        "persona",
+        "sections",
+        "section_sources",
+        "timezone",
+        "voice_id",
+        "voice_speed",
+        "tts_backend",
+        "digest_store_path",
+        "honorific",
+        "mode",
+        "parallel_tools",
+    }
+)
+
 
 def _should_retry_empty_result(result: AgentResult) -> bool:
     """Retry only a genuinely empty turn with no completed tool effects."""
@@ -549,6 +578,38 @@ class AgentExecutor:
         # before construction instead.
         if sys_prompt is not None and _accepts("system_prompt"):
             agent_kwargs["system_prompt"] = sys_prompt
+
+        # Forward whitelisted tuning keys from the agent's config_json. The
+        # signature filter below still drops keys a class doesn't accept, so
+        # e.g. digest keys never reach MonitorOperative.
+        for key in _AGENT_CONFIG_PASSTHROUGH_KEYS:
+            if key in config:
+                agent_kwargs.setdefault(key, config[key])
+
+        # morning_digest ticks need the same wiring the one-shot
+        # `jarvis digest` path applies in system/orchestrator.py: persona,
+        # sections, timezone and TTS voice from the system [digest] config.
+        # Values already set from the agent's own config_json win.
+        if agent_type == "morning_digest":
+            dc = getattr(getattr(self._system, "config", None), "digest", None)
+            if dc is not None:
+                section_sources: dict[str, Any] = {}
+                for sec in getattr(dc, "sections", None) or []:
+                    sc = getattr(dc, sec, None)
+                    if sc is not None and hasattr(sc, "sources"):
+                        section_sources[sec] = sc.sources
+                for key, value in (
+                    ("persona", dc.persona),
+                    ("sections", dc.sections),
+                    ("section_sources", section_sources),
+                    ("timezone", dc.timezone),
+                    ("voice_id", dc.voice_id),
+                    ("voice_speed", dc.voice_speed),
+                    ("tts_backend", dc.tts_backend),
+                    ("honorific", dc.honorific),
+                ):
+                    agent_kwargs.setdefault(key, value)
+
         agent_kwargs = {
             name: value for name, value in agent_kwargs.items() if _accepts(name)
         }
