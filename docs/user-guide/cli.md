@@ -460,6 +460,31 @@ jarvis channel status
 
 ---
 
+## `jarvis hydro`
+
+Start **Hydro**, the Projet Echo voice assistant — an always-on, hands-free
+loop: wake word → local transcription → agent → spoken reply. See
+[Voice Assistant](voice-assistant.md) and [Projet Echo](../echo/index.md).
+
+```bash
+jarvis hydro                  # start the assistant (Ctrl+C to stop)
+jarvis hydro --check          # verify wake word / STT / TTS / microphone
+jarvis hydro --agent simple   # override the voice-turn agent
+```
+
+| Option              | Type   | Default                    | Description                              |
+|---------------------|--------|----------------------------|------------------------------------------|
+| `--agent AGENT`     | string | `channel.default_agent`   | Agent handling voice turns               |
+| `--check`           | flag   | `False`                    | Diagnose wake word / STT / TTS / mic and exit |
+
+!!! note "Voice Dependencies"
+    Requires the `speech` and `voice` extras plus a configured wake-word
+    model (`[channel.voice] wake_model_path`). The default Echo setup uses
+    `channel.default_agent = "orchestrator"` so voice turns can use tools —
+    see the security note in [Voice Assistant](voice-assistant.md#security).
+
+---
+
 ## `jarvis serve`
 
 Start an OpenAI-compatible API server.

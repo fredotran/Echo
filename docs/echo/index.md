@@ -1,0 +1,93 @@
+---
+title: Projet Echo
+description: OpenJarvis plus Hydro — a fully local, hands-free voice assistant
+---
+
+# Projet Echo
+
+**Projet Echo** is the name of this OpenJarvis derivative: the upstream
+framework plus **Hydro**, a fully local, hands-free voice assistant. Where
+OpenJarvis (the upstream project, kept here as the *legacy* base) gives you
+agents, tools, memory and channels, Echo adds a wake-word listener that turns
+your machine into something you can simply *talk to*.
+
+Everything runs on-device: wake word detection, speech-to-text, the language
+model and text-to-speech are all local. No audio ever leaves the machine.
+
+```text
+microphone (16 kHz)
+  → wake word "Hydro" (livekit-wakeword, local ONNX)
+  → utterance capture until silence (+ preroll, VAD)
+  → Faster-Whisper transcription (local)
+  → JarvisSystem / orchestrator agent / tools / memory
+  → LLM reply streamed sentence by sentence
+  → Pocket TTS / Kokoro synthesis (local)
+  → speaker   (barge-in: say "Hydro" to interrupt)
+```
+
+## Quickstart
+
+```bash
+jarvis hydro            # start the assistant (Ctrl+C to stop)
+jarvis hydro --check    # verify mic / wake word / STT / TTS health
+```
+
+Voice turns are handled by the configured channel agent — `orchestrator` in
+the Echo setup — so Hydro can use the same tools as `jarvis ask`: shell
+commands, file I/O, web search, memory, knowledge base, and more.
+
+## What Hydro can do
+
+- **Answer out loud** — persona-driven replies (see
+  `~/.openjarvis/personas/hydro/SOUL.md`), streamed sentence by sentence so
+  speech starts before the reply is complete.
+- **Act, not just talk** — the voice agent runs the tool-calling loop, so
+  "Hydro, what's in ~/Downloads" or "run the tests" actually executes.
+- **Delegate to managed agents** — the `managed_agent` tool lets Hydro hand a
+  task to a persistent agent in `agents.db` and report back its findings.
+- **Interrupt naturally** — barge-in, a follow-up window after each reply,
+  and a spoken acknowledgement before your next command.
+
+## Managed agents
+
+Persistent agents live in `~/.openjarvis/agents.db` and are driven by ticks —
+by the scheduler, `jarvis agents`, the HTTP API, or by voice through
+`managed_agent`. The Echo roster:
+
+| Agent | Type | Role |
+|-------|------|------|
+| **Sherlock** | `deep_research` | Deep research over the personal knowledge base, with citations |
+| **Wolf** | `monitor_operative` | Standing research monitor (news, papers) on assigned topics |
+| **Coder** | `monitor_operative` | Code review / repository monitoring agent |
+| **Morning** | `morning_digest` | On-demand daily briefing (world news, weather — same sources as `[digest]`) |
+
+Ask Hydro e.g. *"demande à Sherlock de chercher …"*, *"quel est le statut de
+Wolf"*, or *"Morning, fais-moi le briefing"*. `managed_agent` supports
+`run` (send a task, tick in background) and `status` (state + latest
+findings).
+
+## Configuration map
+
+Everything Echo-specific lives under `~/.openjarvis/` (honors
+`$OPENJARVIS_HOME` / `$XDG_DATA_HOME`):
+
+| Path | Role |
+|------|------|
+| `config.toml` | `[channel]` voice settings, `[tools] enabled` whitelist, `[digest]` briefing sources, `[intelligence]` models |
+| `personas/hydro/SOUL.md` | Hydro's personality and voice-style rules |
+| `prompts/personas/hydro.md` | Persona used by the Morning briefing agent |
+| `wake_words/hydro.onnx` | Trained wake-word model (livekit-wakeword) |
+| `agents.db` | Managed agents (Sherlock, Wolf, Coder, Morning, …) |
+| `digest.db` / `digests/` | Generated briefings and their audio |
+
+`jarvis hydro --check` diagnoses the whole chain (wake word backend, STT
+model, TTS backend, microphone).
+
+## Echo vs OpenJarvis (legacy)
+
+The codebase remains OpenJarvis: engines, agents, tools, memory, scheduler,
+channels and the evaluation stack are upstream. Echo's additions are layered
+on top — the `voice` channel (`jarvis hydro`), the `managed_agent` tool,
+managed-agent constructor wiring for digest settings, and the documentation
+on this site. When a page below does not mention Hydro, it documents the
+OpenJarvis base that Echo inherits unchanged.

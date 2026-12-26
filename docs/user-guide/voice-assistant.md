@@ -199,6 +199,36 @@ text channels.
   first syllables of your sentence are not clipped, and a leading wake word
   is stripped from the transcript.
 
+## Delegating to managed agents
+
+Voice turns run through the orchestrator agent, which carries the
+`managed_agent` tool. Hydro can therefore hand a task to a persistent
+managed agent (stored in `~/.openjarvis/agents.db`) instead of doing all the
+work in a single voice turn:
+
+- `action="run"` sends the task and launches the agent's tick in a
+  background thread — the voice reply returns immediately, and the agent
+  keeps working.
+- `action="status"` reports the agent's state and its latest findings, so a
+  later "what did Sherlock find?" picks up where the run left off.
+
+Agents are resolved by name or ID prefix, case-insensitively. The Echo
+roster:
+
+| Agent | Type | Role |
+|-------|------|------|
+| Sherlock | `deep_research` | Deep research over the knowledge base, with citations |
+| Wolf | `monitor_operative` | Standing research monitor on assigned topics |
+| Coder | `monitor_operative` | Code review / repository monitoring |
+| Morning | `morning_digest` | On-demand daily briefing (same sources as `[digest]`) |
+
+Example voice requests: *"ask Sherlock to research X"*, *"what is Wolf's
+status"*, *"have Morning run the briefing"*. Managed ticks reuse the
+system's engine, model, security policy and tool resolution; when
+`security.enforce_tool_confirmation = false` they auto-approve
+confirmation-gated tools (`shell_exec`, `git_commit`, …), matching the
+voice path — see [Security](#security).
+
 ## Security
 
 Voice is not authentication. Anyone within earshot can trigger the assistant,
@@ -207,6 +237,16 @@ may use: avoid giving it mutation-capable tools (`file_write`,
 `code_interpreter`, shell access) unless you accept that a misheard command
 can act on your machine. A read-only tool set (`knowledge_search`, `llm`,
 memory tools) is the safe default for a first deployment.
+
+!!! warning "Echo deployment note"
+    The shipped Echo configuration takes the opposite trade-off on purpose:
+    `channel.default_agent = "orchestrator"` with a broad `[tools] enabled`
+    whitelist and `security.enforce_tool_confirmation = false`, so Hydro can
+    actually *act* hands-free — including delegating to managed agents whose
+    ticks inherit the same auto-approval. Anyone within earshot can
+    therefore trigger real actions on the machine. Set
+    `enforce_tool_confirmation = true` (or trim `[tools] enabled`) to return
+    to the fail-closed behavior.
 
 ## Troubleshooting
 

@@ -1,12 +1,12 @@
-site_name: OpenJarvis
+site_name: Projet Echo
 site_url: https://open-jarvis.github.io/OpenJarvis/
-site_description: Personal AI, On Personal Devices
-site_author: OpenJarvis Contributors
-repo_url: https://github.com/open-jarvis/OpenJarvis
-repo_name: open-jarvis/OpenJarvis
-edit_uri: edit/main/docs/
+site_description: OpenJarvis plus Hydro — personal AI, on personal devices, with a local voice assistant
+site_author: Projet Echo Contributors
+repo_url: https://github.com/fredotran/Echo
+repo_name: fredotran/Echo
+edit_uri: edit/develop/docs/
 
-copyright: Copyright &copy; 2026 OpenJarvis Contributors
+copyright: Copyright &copy; 2026 Projet Echo Contributors — built on OpenJarvis
 
 theme:
   name: material
@@ -145,6 +145,7 @@ extra:
 
 nav:
   - Home: index.md
+  - Projet Echo: echo/index.md
   - Getting Started:
       - Installation: getting-started/installation.md
       - macOS Guide: getting-started/macos.md

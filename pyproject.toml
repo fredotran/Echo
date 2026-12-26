@@ -234,8 +234,8 @@ docs = [
 [project.urls]
 Homepage = "https://github.com/open-jarvis/OpenJarvis"
 Documentation = "https://open-jarvis.github.io/OpenJarvis/"
-Repository = "https://github.com/open-jarvis/OpenJarvis"
-Issues = "https://github.com/open-jarvis/OpenJarvis/issues"
+Repository = "https://github.com/fredotran/Echo"
+Issues = "https://github.com/fredotran/Echo/issues"
 
 [project.scripts]
 jarvis = "openjarvis.cli:main"

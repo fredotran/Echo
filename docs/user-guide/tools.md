@@ -207,6 +207,7 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 | **Scheduler** | `resume_scheduled_task` | Resume a paused scheduled task |
 | **Scheduler** | `cancel_scheduled_task` | Cancel a scheduled task permanently |
 | **Integration** | `mcp_adapter` | Bridge to external MCP tool servers (see [External MCP Servers](mcp-external-servers.md)) |
+| **Agents** | `managed_agent` | Delegate a task to a managed agent (`run`) or report its state and findings (`status`) — see [Voice Assistant](voice-assistant.md#delegating-to-managed-agents) |
 
 ---
 

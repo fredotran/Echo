@@ -1,6 +1,6 @@
 ---
-title: OpenJarvis
-description: Personal AI, On Personal Devices
+title: Projet Echo
+description: OpenJarvis plus Hydro — personal AI with a local voice assistant
 search:
   boost: 2
 hide:
@@ -13,6 +13,14 @@ hide:
 OpenJarvis is a research framework for composable, on-device AI systems.
 Build personal AI that runs on your hardware. Cloud APIs are optional.
 </p>
+
+!!! success "Projet Echo — the Hydro voice assistant"
+    This site documents **Projet Echo**: OpenJarvis plus **Hydro**, a fully
+    local, hands-free voice assistant — say the wake word and it listens,
+    thinks and answers out loud, with tool access and managed-agent
+    delegation. Start at [Projet Echo](echo/index.md) or run
+    `jarvis hydro`. Everything below documents the **OpenJarvis** base that
+    Echo inherits.
 
 <div class="grid cards" markdown>
 

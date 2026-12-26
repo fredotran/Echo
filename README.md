@@ -61,6 +61,10 @@ Persona and voice tuning live in `~/.openjarvis/` (`config.toml`,
 `personas/hydro/SOUL.md`, `wake_words/hydro.onnx`). Full details:
 [docs/user-guide/voice-assistant.md](docs/user-guide/voice-assistant.md).
 
+Everything below documents the **OpenJarvis** upstream base (legacy) that
+Echo builds on — engines, agents, tools, presets and the eval stack are
+unchanged.
+
 ---
 
 ## Why OpenJarvis?

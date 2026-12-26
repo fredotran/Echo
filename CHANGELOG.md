@@ -10,6 +10,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Projet Echo — Hydro voice assistant.** This tree ships a fully local,
+hands-free voice assistant: `jarvis hydro` runs a wake-word listener
+("Hydro", livekit-wakeword ONNX) feeding Faster-Whisper STT and Kokoro/Pocket
+TTS, with barge-in, a follow-up window and VAD filtering. Voice turns route
+through `channel.default_agent` (orchestrator), so the assistant can use the
+full `[tools] enabled` whitelist — and a new `managed_agent` tool lets it
+delegate tasks to persistent agents in `agents.db` (`run` in a background
+thread, `status` for findings). Managed-agent ticks now receive whitelisted
+`config_json` tuning (model, `max_turns`, `temperature`, digest
+persona/sections/timezone/TTS settings) and `morning_digest` agents get the
+same `[digest]` wiring as `jarvis digest`; `MorningDigestAgent` filters
+kwargs to its parent's strict signature so executor tool wiring is no longer
+dropped by the bare-constructor fallback. Setting
+`security.enforce_tool_confirmation = false` auto-approves
+confirmation-gated tools (`shell_exec`, `git_commit`, …) on voice turns and
+delegated ticks.
+
 **Apple Foundation Models (AFM 3)** — a new in-process `afm` engine drives
 Apple's `apple-fm-sdk` directly, with no HTTP hop and no second process whose
 CPU draw would land inside the same energy measurement window. Install with
