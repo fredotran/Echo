@@ -1,0 +1,184 @@
+"""Tests for the Pocket TTS (Kyutai) backend with a fully fake pocket_tts module."""
+
+from __future__ import annotations
+
+import sys
+import types
+
+import numpy as np
+import pytest
+
+from openjarvis.core.registry import TTSRegistry
+
+# Importing anything from openjarvis.speech at collection time triggers the
+# package's backend auto-registration exactly once per session; the per-test
+# registry cleanup in conftest relies on that ordering.
+from openjarvis.speech.tts import TTSResult
+
+
+class FakeTensor:
+    """Mimics the torch tensor chain used by the backend (detach/cpu/numpy)."""
+
+    def __init__(self, samples):
+        self._samples = np.asarray(samples, dtype=np.float32)
+
+    def detach(self):
+        return self
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self._samples
+
+
+class FakeModel:
+    sample_rate = 24000
+    load_count = 0
+
+    def __init__(self, language):
+        self.language = language
+        self.voices_requested = []
+        self.generated = []
+
+    @classmethod
+    def load_model(cls, language=None, **kwargs):
+        cls.load_count += 1
+        return cls(language or "english")
+
+    def get_state_for_audio_prompt(self, voice):
+        self.voices_requested.append(voice)
+        return {"voice": voice}
+
+    def generate_audio(self, state, text, **kwargs):
+        self.generated.append(("full", state, text))
+        return FakeTensor([0.0] * 2400)  # 0.1 s of audio
+
+    def generate_audio_stream(self, state, text, **kwargs):
+        self.generated.append(("stream", state, text))
+        for _ in range(3):
+            yield FakeTensor([0.0] * 800)
+
+
+def _fake_package(monkeypatch) -> None:
+    FakeModel.load_count = 0
+    fake = types.SimpleNamespace(TTSModel=FakeModel)
+    monkeypatch.setitem(sys.modules, "pocket_tts", fake)
+
+
+@pytest.fixture()
+def backend(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    return PocketTTSBackend()
+
+
+def test_registered():
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    TTSRegistry.register_value("pocket_tts", PocketTTSBackend)
+    assert TTSRegistry.contains("pocket_tts")
+
+
+def test_health_false_without_package(monkeypatch):
+    import importlib.util
+
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    if importlib.util.find_spec("pocket_tts") is not None:
+        pytest.skip("pocket-tts installed (openjarvis[voice]); health() is True")
+
+    monkeypatch.delitem(sys.modules, "pocket_tts", raising=False)
+    assert PocketTTSBackend().health() is False
+
+
+def test_catalog_voice_language_inference(backend):
+    assert backend._lang_for_voice("estelle") == "french"
+    assert backend._lang_for_voice("giovanni") == "italian"
+    assert backend._lang_for_voice("lola") == "spanish"
+    assert backend._lang_for_voice("juergen") == "german"
+    assert backend._lang_for_voice("rafael") == "portuguese"
+    assert backend._lang_for_voice("alba") == "english"
+
+
+def test_custom_voice_uses_default_language(backend):
+    # A wav path or hf:// URI cannot be mapped — falls back to the default.
+    assert backend._lang_for_voice("./my_voice.wav") == "english"
+    assert backend._lang_for_voice("hf://kyutai/tts-voices/x.wav") == "english"
+
+
+def test_default_language_configurable(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    backend = PocketTTSBackend(default_language="french")
+    assert backend._lang_for_voice("./my_voice.wav") == "french"
+
+
+def test_synthesize_produces_wav(backend):
+    result = backend.synthesize("Bonjour le monde", voice_id="estelle")
+    assert isinstance(result, TTSResult)
+    assert result.audio[:4] == b"RIFF"  # valid WAV header
+    assert result.sample_rate == 24000
+    assert result.duration_seconds == pytest.approx(0.1)
+    assert result.metadata["language"] == "french"
+
+
+def test_model_cached_per_language(backend):
+    backend.synthesize("un", voice_id="estelle")
+    backend.synthesize("two", voice_id="alba")
+    backend.synthesize("trois", voice_id="estelle")  # cache hit
+    assert FakeModel.load_count == 2
+
+
+def test_voice_state_cached(backend):
+    backend.synthesize("un", voice_id="estelle")
+    backend.synthesize("deux", voice_id="estelle")
+    model = backend._models["french"]
+    assert model.voices_requested == ["estelle"]  # only one state computation
+
+
+def test_empty_voice_id_falls_back_to_catalog_default(backend):
+    backend.synthesize("hello", voice_id="")
+    model = backend._models["english"]
+    assert model.voices_requested == ["alba"]
+
+
+def test_synthesize_stream_yields_float32_chunks(backend):
+    sample_rate, chunks = backend.synthesize_stream("Bonjour", voice_id="estelle")
+    assert sample_rate == 24000
+    collected = list(chunks)
+    assert len(collected) == 3
+    assert all(c.dtype == np.float32 for c in collected)
+    model = backend._models["french"]
+    assert model.generated[0][0] == "stream"
+
+
+def test_speed_warning_logged_once(backend, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        backend.synthesize("un", voice_id="estelle", speed=1.3)
+        backend.synthesize("deux", voice_id="estelle", speed=1.3)
+    warnings = [r for r in caplog.records if "speed" in r.message.lower()]
+    assert len(warnings) == 1
+
+
+def test_model_eviction_drops_voice_states(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    backend = PocketTTSBackend(max_cached_models=1)
+    backend.synthesize("un", voice_id="estelle")
+    french_model = backend._models["french"]
+    backend.synthesize("two", voice_id="alba")  # evicts the french model
+
+    assert "french" not in backend._models
+    assert not any(key[0] == id(french_model) for key in backend._voice_states)
+
+
+def test_available_voices_covers_languages(backend):
+    voices = backend.available_voices()
+    for voice in ("estelle", "giovanni", "lola", "juergen", "rafael", "alba"):
+        assert voice in voices

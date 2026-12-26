@@ -132,6 +132,9 @@ desktop = [
 voice = [
     "setuptools>=84.1.0",
     "kokoro>=0.9",
+    # Kyutai Pocket TTS — CPU streaming TTS with French-first voices and voice
+    # cloning. torch is already pulled by kokoro, so this adds little weight.
+    "pocket-tts>=4.0.1,<5",
     "soundfile>=0.12",
     "sounddevice>=0.5",  # play_wav / record_until_silence in speech/voice_io.py
     "numpy>=1.24",
