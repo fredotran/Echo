@@ -13,7 +13,7 @@ microphone (16 kHz)
   → Faster-Whisper transcription (local)
   → JarvisSystem / agent / sessions / memory
   → sentence-split, markup-free speech
-  → Kokoro synthesis (local)
+  → Pocket TTS / Kokoro synthesis (local)
   → speaker
 ```
 
@@ -28,8 +28,8 @@ sudo apt install libportaudio2 espeak-ng
 ```
 
 - `speech` provides Faster-Whisper STT and microphone input.
-- `voice` provides Kokoro TTS, audio playback, and `livekit-wakeword` for
-  wake word inference.
+- `voice` provides Pocket TTS and Kokoro TTS, audio playback, and
+  `livekit-wakeword` for wake word inference.
 - `libportaudio2` is the system library sounddevice needs for microphone and
   playback.
 - `espeak-ng` is used by Kokoro for out-of-dictionary pronunciation.
@@ -104,11 +104,44 @@ acknowledgement_beep = true
 [speech]
 backend = "faster-whisper"
 model = "small"
-language = "fr"
-tts_backend = "kokoro"
-voice_id = "ff_siwis"       # French Kokoro voice
-voice_speed = 1.0
+tts_backend = "pocket_tts"
+voice_speed = 1.0           # ignored by pocket_tts (no speed control)
 ```
+
+Then pick **one** language variant — the voice and the Whisper language must
+match each other, everything else in the file is identical:
+
+```toml
+# ── French version ─────────────────────────────────────────────
+language = "fr"
+voice_id = "estelle"        # French female catalog voice
+```
+
+```toml
+# ── English version ────────────────────────────────────────────
+language = "en"
+voice_id = "george"         # English male catalog voice
+```
+
+Both are Pocket TTS catalog voices; the catalog also has `alba`, `anna`,
+`charles`, `eve`, `marius`… (English) and one voice per other language
+(`giovanni`, `lola`, `juergen`, `rafael`).
+
+## Choosing the TTS backend
+
+Two local backends are available; `tts_backend` selects one and the other
+remains the automatic fallback:
+
+- **`pocket_tts`** (recommended) — Kyutai's Pocket TTS, streaming synthesis on
+  CPU: playback starts ~100 ms into generation instead of after the full
+  sentence, which noticeably lowers the perceived latency. French and English
+  are first-class languages. You can also clone a voice: pass the path of a
+  clean ~10 s wav sample as `voice_id`, or pre-compute it once with
+  `pocket-tts export-voice` and use the resulting `.safetensors` file, which
+  loads much faster. Note: `voice_speed` has no effect with this backend.
+- **`kokoro`** — the original default; `ff_siwis` is its French voice,
+  `bm_george` a British male one. It needs `espeak-ng` for out-of-dictionary
+  words, and honors `voice_speed`.
 
 ## Running
 
@@ -160,5 +193,5 @@ memory tools) is the safe default for a first deployment.
 | `PortAudio library not found` | `sudo apt install libportaudio2` |
 | Wake word never fires | Threshold too high, wrong input device, or model trained for different phrasing — test with `livekit-wakeword listen` |
 | Fires constantly | Threshold too low / short wake word — raise `wake_threshold` or retrain a two-word phrase |
-| No reply spoken | `jarvis hydro --check` — usually missing kokoro or espeak-ng |
+| No reply spoken | `jarvis hydro --check` — usually a missing TTS package (or espeak-ng for kokoro) |
 | Hydro hears itself | Fixed by design (timestamp gating); if it recurs, lower speaker volume or use headphones |
