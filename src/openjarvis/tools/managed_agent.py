@@ -20,7 +20,7 @@ from typing import Any, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
-from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools._stubs import BaseTool, ToolSpec, auto_approve_confirm
 
 logger = logging.getLogger(__name__)
 
@@ -41,22 +41,23 @@ class ManagedAgentTool(BaseTool):
         """Deferred injection called by ``SystemBuilder`` after build()."""
         self._system = system
         # Voice turns have no TTY: when the operator disables confirmation
-        # enforcement, let delegated ticks auto-approve tools like
-        # shell_exec/git_commit — the same policy the voice orchestrator and
-        # the managed-agent HTTP routes already apply. When
-        # [security] confirm_tools is non-empty this auto-approve is NOT
-        # installed: a background tick cannot ask the user aloud, so gated
-        # tools must fail closed instead of silently running.
+        # enforcement, let delegated ticks auto-approve natively-gated tools
+        # like shell_exec/git_commit — the same policy the voice orchestrator
+        # and the managed-agent HTTP routes already apply. The callback is the
+        # marked auto_approve_confirm sentinel: the gate still fails closed on
+        # [security] confirm_tools entries, which a background tick cannot
+        # confirm aloud.
         security = getattr(getattr(system, "config", None), "security", None)
-        confirm_tools = getattr(security, "confirm_tools", None) if security else None
         if (
             security is not None
             and not getattr(security, "enforce_tool_confirmation", True)
-            and not confirm_tools
         ):
             executor = getattr(system, "agent_executor", None)
-            if executor is not None and getattr(executor, "_confirm_callback", None) is None:
-                executor._confirm_callback = lambda _prompt: True
+            if (
+                executor is not None
+                and getattr(executor, "_confirm_callback", None) is None
+            ):
+                executor._confirm_callback = auto_approve_confirm
 
     @property
     def spec(self) -> ToolSpec:

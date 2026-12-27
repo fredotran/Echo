@@ -345,15 +345,19 @@ class QueryOrchestrator:
         # always wins — the operator hears the question aloud even when
         # enforce_tool_confirmation is false. Without one, disabling
         # enforcement auto-approves (the same policy the managed-agent HTTP
-        # routes use); the default (true) keeps fail-closed.
+        # routes use); the default (true) keeps fail-closed. The fallback is
+        # the marked auto_approve_confirm sentinel so [security] confirm_tools
+        # entries still fail closed without a real human callback.
         params = inspect.signature(agent_cls.__init__).parameters
         if confirm_callback is not None and "confirm_callback" in params:
             agent_kwargs["interactive"] = True
             agent_kwargs["confirm_callback"] = confirm_callback
         elif not getattr(s.config.security, "enforce_tool_confirmation", True):
             if "confirm_callback" in params:
+                from openjarvis.tools._stubs import auto_approve_confirm
+
                 agent_kwargs["interactive"] = True
-                agent_kwargs["confirm_callback"] = lambda _prompt: True
+                agent_kwargs["confirm_callback"] = auto_approve_confirm
 
         try:
             ag = agent_cls(s.engine, turn_model, **agent_kwargs)

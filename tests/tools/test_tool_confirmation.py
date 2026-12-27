@@ -3,11 +3,18 @@ the confirmation gate even when ToolSpec.requires_confirmation is False."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from openjarvis.core.types import ToolCall, ToolResult
 from openjarvis.security.runtime import agent_security_kwargs, wire_agent_security
-from openjarvis.tools._stubs import BaseTool, ToolExecutor, ToolSpec
+from openjarvis.tools._stubs import (
+    BaseTool,
+    ToolExecutor,
+    ToolSpec,
+    auto_approve_confirm,
+)
 
 
 class _WriteTool(BaseTool):
@@ -130,6 +137,65 @@ class TestConfirmToolsGate:
         assert tool.calls == 0
 
 
+class TestAutoApproveSentinel:
+    """auto_approve_confirm is the silent fallback installed on non-interactive
+    paths (managed-agent ticks, system.ask without a channel) when
+    enforce_tool_confirmation=false. It satisfies natively-gated tools but
+    must NOT satisfy [security] confirm_tools entries — those demand a real
+    human callback a background tick cannot provide."""
+
+    def test_sentinel_is_marked_and_approves(self):
+        assert getattr(auto_approve_confirm, "_auto_approve", False) is True
+        assert auto_approve_confirm("anything") is True
+
+    def test_native_gated_tool_auto_approves(self):
+        class _GatedTool(_WriteTool):
+            @property
+            def spec(self) -> ToolSpec:
+                base = super().spec
+                return ToolSpec(
+                    name=base.name,
+                    description=base.description,
+                    parameters=base.parameters,
+                    requires_confirmation=True,
+                )
+
+        tool = _GatedTool()
+        executor = ToolExecutor(
+            [tool],
+            interactive=True,
+            confirm_callback=auto_approve_confirm,
+        )
+        result = executor.execute(_call())
+        assert result.success is True
+        assert tool.calls == 1
+
+    def test_listed_tool_fails_closed_with_sentinel(self):
+        tool = _WriteTool()
+        executor = ToolExecutor(
+            [tool],
+            interactive=True,
+            confirm_callback=auto_approve_confirm,
+            confirm_tools=["write_thing"],
+        )
+        result = executor.execute(_call())
+        assert result.success is False
+        assert "auto-approve" in result.content
+        assert tool.calls == 0
+
+    def test_unlisted_tool_unaffected_by_sentinel(self):
+        tool = _WriteTool()
+        executor = ToolExecutor(
+            [tool],
+            interactive=True,
+            confirm_callback=auto_approve_confirm,
+            confirm_tools=["some_other_tool"],
+        )
+        result = executor.execute(_call())
+        assert result.success is True
+        assert tool.calls == 1
+
+
 class _DummyAgent:
     """Minimal agent stand-in exposing an executor like real agents do."""
 
@@ -195,6 +261,65 @@ class TestAgentSecurityKwargs:
     def test_confirm_tools_omitted_when_none(self):
         kwargs = agent_security_kwargs(_CtorAgent)
         assert "confirm_tools" not in kwargs
+
+
+class TestBindSystemAutoApprove:
+    """ManagedAgentTool.bind_system installs the marked sentinel whenever
+    enforce_tool_confirmation=false — even with confirm_tools configured,
+    because the gate (not bind_system) decides which tools the sentinel may
+    satisfy."""
+
+    @staticmethod
+    def _system(enforce: bool, executor=None, confirm_tools=None):
+        security = SimpleNamespace(
+            enforce_tool_confirmation=enforce,
+            confirm_tools=(
+                ["managed_agent"] if confirm_tools is None else confirm_tools
+            ),
+        )
+        return SimpleNamespace(
+            config=SimpleNamespace(security=security),
+            agent_executor=(
+                executor
+                if executor is not None
+                else SimpleNamespace(_confirm_callback=None)
+            ),
+        )
+
+    def test_installs_sentinel_with_confirm_tools_configured(self):
+        from openjarvis.tools.managed_agent import ManagedAgentTool
+
+        ex = SimpleNamespace(_confirm_callback=None)
+        tool = ManagedAgentTool()
+        tool.bind_system(self._system(enforce=False, executor=ex))
+        assert ex._confirm_callback is auto_approve_confirm
+
+    def test_installs_sentinel_without_confirm_tools(self):
+        from openjarvis.tools.managed_agent import ManagedAgentTool
+
+        ex = SimpleNamespace(_confirm_callback=None)
+        tool = ManagedAgentTool()
+        tool.bind_system(
+            self._system(enforce=False, executor=ex, confirm_tools=[])
+        )
+        assert ex._confirm_callback is auto_approve_confirm
+
+    def test_does_not_override_existing_callback(self):
+        from openjarvis.tools.managed_agent import ManagedAgentTool
+
+        existing = lambda _p: False  # noqa: E731
+        ex = SimpleNamespace(_confirm_callback=existing)
+        tool = ManagedAgentTool()
+        tool.bind_system(self._system(enforce=False, executor=ex))
+        assert ex._confirm_callback is existing
+
+    def test_no_install_when_enforcement_enabled(self):
+        from openjarvis.tools.managed_agent import ManagedAgentTool
+
+        ex = SimpleNamespace(_confirm_callback=None)
+        tool = ManagedAgentTool()
+        tool.bind_system(self._system(enforce=True, executor=ex))
+        assert ex._confirm_callback is None
 
 
 class TestConfigParsing:

@@ -179,6 +179,22 @@ class BaseTool(ABC):
 # ---------------------------------------------------------------------------
 
 
+def auto_approve_confirm(prompt: str) -> bool:
+    """Silent auto-approve callback for non-interactive paths.
+
+    Installed when ``security.enforce_tool_confirmation`` is false and no real
+    confirmation callback exists (managed-agent ticks, ``system.ask`` without
+    a channel). The ``_auto_approve`` attribute lets the confirmation gate
+    tell it apart from a human callback: tools listed in
+    ``[security] confirm_tools`` still fail closed, because a background tick
+    cannot answer a spoken prompt.
+    """
+    return True
+
+
+auto_approve_confirm._auto_approve = True  # type: ignore[attr-defined]
+
+
 class ToolExecutor:
     """Dispatch tool calls to registered tools with event bus integration.
 
@@ -406,22 +422,29 @@ class ToolExecutor:
         # Confirmation check for sensitive tools — the hard-coded
         # ToolSpec.requires_confirmation set plus any operator-listed names
         # from [security] confirm_tools.
-        if (
-            tool.spec.requires_confirmation
-            or tool_call.name in self._confirm_tools
-        ):
-            if not self._interactive or self._confirm_callback is None:
+        if tool.spec.requires_confirmation or tool_call.name in self._confirm_tools:
+            listed = tool_call.name in self._confirm_tools
+            cb = self._confirm_callback
+            # A silent auto-approve (enforce_tool_confirmation=false fallback)
+            # satisfies natively-gated tools but never confirm_tools entries —
+            # those demand a real callback a background tick cannot provide.
+            auto = getattr(cb, "_auto_approve", False) if cb is not None else False
+            if not self._interactive or cb is None or (listed and auto):
+                reason = (
+                    "only auto-approve is configured"
+                    if listed and auto
+                    else "no confirmation callback is available"
+                )
                 return ToolResult(
                     tool_name=tool_call.name,
                     content=(
                         f"Tool '{tool_call.name}' requires"
-                        " confirmation but no confirmation"
-                        " callback is available."
+                        f" confirmation but {reason}."
                     ),
                     success=False,
                 )
             prompt = f"Allow execution of tool '{tool_call.name}' with args {params}?"
-            if not self._confirm_callback(prompt):
+            if not cb(prompt):
                 return ToolResult(
                     tool_name=tool_call.name,
                     content=f"Tool '{tool_call.name}' execution denied by user.",

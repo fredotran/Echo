@@ -104,18 +104,20 @@ What that translates to depends entirely on how you launched the agent:
 | Voice channel (`jarvis serve` + hydro/voice turns) | **Prompts aloud.** The channel supplies a spoken yes/no callback, which always wins over `enforce_tool_confirmation = false`. |
 | `jarvis agent ask` | Auto-approves. Pass `--no-yes` if you want prompts. |
 | HTTP server and desktop main chat (`/v1/chat/completions`) | Refuses. `jarvis serve` builds the agent without a confirmation callback, so these tools fail closed. |
-| Managed-agent Run Now | Refuses. The tick executor has no confirmation callback. |
-| Managed-agent non-streaming immediate message | Refuses. Same tick path as Run Now; no confirmation callback is wired. |
+| Managed-agent Run Now | Auto-approves natively-gated tools when `enforce_tool_confirmation = false`; `confirm_tools` entries still refuse. With enforcement on (default), refuses — no callback. |
+| Managed-agent non-streaming immediate message | Same as Run Now — same tick path. |
 | Managed-agent streaming chat | Auto-approves. Tools you added to an agent's toolkit count as pre-approved. |
-| Scheduled managed-agent ticks | Refuses. The scheduler executor has no confirmation callback. |
+| Scheduled managed-agent ticks | Same as Run Now — the scheduler executor wires the same fallback. |
 | Embedded via `SystemBuilder` | No callback is wired, so these tools fail closed. |
 
 If `shell_exec` returns "requires confirmation but no confirmation callback is
 available", the call went through a path with no confirmation callback. That
 includes constructing the agent yourself, the HTTP server or desktop main chat,
-managed-agent Run Now, a non-streaming immediate message, and scheduled ticks.
-Those paths do not prompt; they refuse the tool. Streaming managed-agent chat
-auto-approves instead.
+and — with `enforce_tool_confirmation = true` — managed-agent ticks. Those
+paths do not prompt; they refuse the tool. With enforcement disabled, ticks
+instead auto-approve natively-gated tools via a marked silent callback, while
+`confirm_tools` entries still fail closed ("only auto-approve is configured").
+Streaming managed-agent chat auto-approves either way.
 
 !!! note "`enforce_tool_confirmation` sets the fallback, not the prompt"
     The flag **is** read on the tool-execution path. When it is `false` and no
@@ -130,8 +132,12 @@ auto-approves instead.
 treated as `requires_confirmation` even when its `ToolSpec` says otherwise —
 useful for `file_write`, `web_search`, `http_request` or `managed_agent` on
 channels that can answer prompts. On paths with no callback those tools fail
-closed, and managed-agent ticks stop auto-approving while `confirm_tools` is
-non-empty (a background tick cannot ask the question aloud).
+closed. Managed-agent ticks keep auto-approving *natively* gated tools
+(`shell_exec`, `git_commit`, `agent_kill`) under
+`enforce_tool_confirmation = false`, but tools listed in `confirm_tools`
+still fail closed there — the silent auto-approve callback is marked, and the
+gate refuses to let it satisfy `confirm_tools` entries a background tick
+cannot confirm aloud.
 
 ---
 

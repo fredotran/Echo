@@ -225,11 +225,10 @@ roster:
 Example voice requests: *"ask Sherlock to research X"*, *"what is Wolf's
 status"*, *"have Morning run the briefing"*. Managed ticks reuse the
 system's engine, model, security policy and tool resolution; they
-auto-approve confirmation-gated tools (`shell_exec`, `git_commit`, …) only
-when `security.enforce_tool_confirmation = false` **and**
-`security.confirm_tools` is empty — otherwise gated tools fail closed,
-because a background tick cannot ask the question aloud. See
-[Security](#security).
+auto-approve natively confirmation-gated tools (`shell_exec`, `git_commit`, …)
+when `security.enforce_tool_confirmation = false`, while tools listed in
+`security.confirm_tools` still fail closed — a background tick cannot ask
+the question aloud. See [Security](#security).
 
 ## Security
 
