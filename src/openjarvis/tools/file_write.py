@@ -23,10 +23,12 @@ class FileWriteTool(BaseTool):
     def __init__(
         self,
         allowed_dirs: Optional[List[str]] = None,
+        require_dir: bool = False,
     ) -> None:
         self._allowed_dirs = [
             Path(d).expanduser().resolve() for d in resolve_allowed_dirs(allowed_dirs)
         ]
+        self._require_dir = require_dir
 
     @property
     def spec(self) -> ToolSpec:
@@ -102,7 +104,17 @@ class FileWriteTool(BaseTool):
 
         create_dirs = params.get("create_dirs", False)
 
-        path = Path(file_path)
+        path = Path(file_path).expanduser()
+        if self._require_dir:
+            from openjarvis.tools._paths import bare_write_path_error
+
+            refusal = bare_write_path_error(file_path)
+            if refusal is not None:
+                return ToolResult(
+                    tool_name="file_write",
+                    content=refusal,
+                    success=False,
+                )
         if not path.is_absolute() and self._allowed_dirs:
             # A relative name means "inside the sandbox", not the process cwd.
             path = self._allowed_dirs[0] / path

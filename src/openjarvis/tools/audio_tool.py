@@ -63,7 +63,7 @@ class AudioTranscribeTool(BaseTool):
                 success=False,
             )
 
-        path = Path(file_path)
+        path = Path(file_path).expanduser()
 
         if not path.exists():
             return ToolResult(

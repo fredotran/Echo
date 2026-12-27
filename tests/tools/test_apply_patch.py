@@ -412,3 +412,27 @@ class TestApplyPatchTool:
         assert result.success is False
         assert "outside allowed directories" in result.content
         assert outside.read_text(encoding="utf-8") == "before\n"
+
+    def test_require_dir_rejects_bare_target(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        patch = "@@ -0,0 +1 @@\n+created\n"
+
+        result = ApplyPatchTool(require_dir=True).execute(
+            patch=patch, path="newfile.txt", backup=False
+        )
+
+        assert result.success is False
+        assert "no folder" in result.content
+        assert not (tmp_path / "newfile.txt").exists()
+
+    def test_require_dir_allows_pathed_target(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "sub").mkdir()
+        patch = "@@ -0,0 +1 @@\n+created\n"
+
+        result = ApplyPatchTool(require_dir=True).execute(
+            patch=patch, path="sub/newfile.txt", backup=False
+        )
+
+        assert result.success is True, result.content
+        assert (tmp_path / "sub" / "newfile.txt").exists()

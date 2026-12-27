@@ -27,6 +27,65 @@ dropped by the bare-constructor fallback. Setting
 confirmation-gated tools (`shell_exec`, `git_commit`, …) on voice turns and
 delegated ticks.
 
+**Hydro speaks replies sentence by sentence as they stream.** Voice turns no
+longer wait for the full generation before the first TTS chunk: the engine
+streams tokens through a sync `stream_full` bridge, completed sentences are
+handed to TTS as they arrive (`on_sentence` → `sentence_callback`), barge-in
+cancels mid-stream, and `send()` skips re-speaking audio that already
+played. The sync bridge falls back to `generate()` on error. First spoken
+words now land with the first generated sentence (~0.16 s warm, measured
+against a local Ollama model).
+
+**Hydro stays warm while it listens.** During idle wake-word listening the
+chat LLM is preloaded and refreshed against Ollama's 5-minute keep-alive
+eviction, and the STT/TTS models warm up in the background — the first reply
+no longer pays whisper + torch/Kokoro load time (~4 s measured). Barge-in is
+acknowledged with a spoken `barge_in_ack` ("Yes, sir?" by default,
+interruptible by a second wake word, `""` disables), and the post-barge-in
+follow-up window gets its own short `barge_in_timeout_seconds` (2 s) since an
+acknowledgement expects an immediate answer.
+
+**Kyutai Pocket TTS backend.** `pocket_tts` joins the `TTSRegistry` with CPU
+streaming synthesis, French-first voices and voice cloning; one lazily-loaded
+model per language is inferred from the catalog voice ID, with cached voice
+conditioning states. Kokoro stays the default and automatic fallback, and the
+voice channel streams playback when the backend supports it. `output_device`
+is now honored for both TTS playback and the wake beep. The `pocket-tts`
+package joins the `voice` extra.
+
+**Ordered model fallback chains.** `[intelligence] fallback_model` plus the
+new `fallback_models` list form an ordered chain tried when the configured
+model is unavailable — resolution is availability-aware and wired through
+startup config, engine preload, `serve`, `ask`, the SDK and `jarvis config`,
+so Hydro keeps answering on a servable model instead of failing on a missing
+pull.
+
+**Hydro knows where it lives and what it is looking at.** System prompts now
+carry a **Working Directory** section — the launch directory, so relative
+file-tool paths land where the user started `jarvis hydro` — and a **Project**
+section: a compact snapshot of that directory (full top-level listing plus
+one-line contents of the important folders, with virtualenvs, `node_modules`
+and build output filtered out) and the first lines of the project README.
+Both are dynamic suffix sections gated by `system_prompt.include_working_dir`
+and `system_prompt.include_project_context` (default `true`), so the cached
+prompt prefix stays stable.
+
+**Code turns get a real token budget.** `[intelligence] code_max_tokens`
+(default `0` = keep `max_tokens`) gives turns the complexity scorer flags as
+code tasks (`has_code`) a larger generation budget, so `file_write` payloads
+no longer truncate at the chat-sized limit. An explicit per-call `max_tokens`
+always wins.
+
+**Voice-driven file writes ask for a destination.** With
+`security.require_write_dir = true`, `file_write` and `apply_patch` refuse
+paths that name a file but no folder — a bare `name.py` would silently land
+in the working directory. The refusal tells the model to ask the user which
+folder to use, so Hydro requests a destination (offered as numbered choices
+a spoken answer can pick with a single word) instead of guessing. `~` and
+absolute paths always qualify, the persona prompt maps spoken folder names
+onto the real project layout, and the file tools now expand `~` so "my
+Documents folder" resolves to the home directory.
+
 **Apple Foundation Models (AFM 3)** — a new in-process `afm` engine drives
 Apple's `apple-fm-sdk` directly, with no HTTP hop and no second process whose
 CPU draw would land inside the same energy measurement window. Install with
@@ -124,6 +183,18 @@ prompt-token count.
 **`scripts/setup-energy-monitor.sh` did not exist**, though
 `jarvis bench --setup-energy` built a path to it and offered to run it -- so
 the offer silently did nothing.
+
+**Voice STT no longer hallucinates phantom subtitles.** faster-whisper runs
+with an always-on VAD filter and without cross-segment conditioning, so
+silence and noise no longer produce invented subtitle text.
+
+**The CLI leaked torch through the colbert backend.** Colbert imports are now
+deferred to backend instantiation, keeping numpy/torch out of plain CLI
+paths, and the backend accepts `db_path` for interface consistency.
+
+**`make test` broke under ROS environments.** The target now neutralizes
+`PYTHONPATH` pollution from ROS installations so the suite runs the same on
+robotics workstations.
 
 ### Security
 

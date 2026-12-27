@@ -626,6 +626,11 @@ class IntelligenceConfig:
     # Generation defaults (overridable per-call)
     temperature: float = 0.7
     max_tokens: int = 1024
+    # Token budget for turns the complexity scorer flags as code tasks
+    # (``has_code`` signal). Code answers often carry a file_write /
+    # apply_patch payload that exceeds ``max_tokens``; 0 keeps
+    # ``max_tokens`` for every turn.
+    code_max_tokens: int = 0
     top_p: float = 0.9
     top_k: int = 40
     repetition_penalty: float = 1.0
@@ -1528,6 +1533,11 @@ class SecurityConfig:
     profile: str = ""
     # Directories file_read/file_write may touch; empty means unrestricted.
     allowed_dirs: List[str] = field(default_factory=list)
+    # When true, file_write/apply_patch reject paths with no directory
+    # component (a bare filename would silently land in the cwd). The tool
+    # error tells the model to ask the user for the destination first —
+    # useful for voice assistants where "write x.py" is ambiguous.
+    require_write_dir: bool = False
     vault_key_path: str = field(
         default_factory=lambda: str(get_config_dir() / ".vault_key")
     )
@@ -1770,6 +1780,14 @@ class SystemPromptConfig:
     # "Africa/Cairo"; empty uses the server machine's zone. The web UI sends
     # the device's zone (or the one picked in Settings) per request instead.
     include_current_time: bool = True
+    # Tell the model the process working directory so it can aim relative
+    # file-tool paths (file_write, apply_patch, file_read) where the user
+    # launched the assistant from.
+    include_working_dir: bool = True
+    # Add a compact directory snapshot + README excerpt so the model knows
+    # the project's layout like a coding assistant, before spending tool
+    # calls on exploration.
+    include_project_context: bool = True
     timezone: str = ""
 
 
@@ -2413,7 +2431,7 @@ host = "http://localhost:8080"
 [intelligence]
 default_model = "{model}"{model_comment}
 fallback_model = ""
-# fallback_models = []          # Ordered fallbacks tried when default_model is unavailable
+# fallback_models = []          # Ordered fallbacks when default_model is unavailable
 # model_path = ""              # Local weights (HF repo, GGUF file, etc.)
 # checkpoint_path = ""         # Checkpoint/adapter path
 # quantization = "none"        # none, fp8, int8, int4, gguf_q4, gguf_q8
@@ -2421,6 +2439,7 @@ fallback_model = ""
 # provider = ""                # local, openai, anthropic, google
 temperature = 0.7
 max_tokens = 1024
+# code_max_tokens = 0            # Token budget for code-flagged turns (0 = max_tokens)
 # top_p = 0.9
 # top_k = 40
 # repetition_penalty = 1.0
@@ -2567,6 +2586,8 @@ secret_scanner = true
 pii_scanner = true
 enforce_tool_confirmation = true
 ssrf_protection = true
+# allowed_dirs = []             # Restrict file tools to these directories
+# require_write_dir = false     # Reject bare filenames in file_write/apply_patch
 # rate_limit_enabled = false
 # rate_limit_rpm = 60
 # rate_limit_burst = 10

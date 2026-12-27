@@ -163,3 +163,42 @@ class TestFileWriteTool:
         )
         assert result.success is False
         assert "Invalid mode" in result.content
+
+    def test_tilde_expands_to_home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        tool = FileWriteTool()
+        result = tool.execute(path="~/notes.txt", content="hi")
+        assert result.success is True
+        assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "hi"
+
+    def test_require_dir_rejects_bare_filename(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        tool = FileWriteTool(require_dir=True)
+        result = tool.execute(path="notes.txt", content="hi")
+        assert result.success is False
+        assert "no folder" in result.content
+        assert "ambiguous" in result.content
+        assert not (tmp_path / "notes.txt").exists()
+
+    def test_require_dir_rejects_dot_slash(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        tool = FileWriteTool(require_dir=True)
+        result = tool.execute(path="./notes.txt", content="hi")
+        assert result.success is False
+        assert not (tmp_path / "notes.txt").exists()
+
+    def test_require_dir_allows_directory_paths(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "sub").mkdir()
+        tool = FileWriteTool(require_dir=True)
+        result = tool.execute(path="sub/notes.txt", content="hi")
+        assert result.success is True
+        assert (tmp_path / "sub" / "notes.txt").exists()
+
+    def test_require_dir_allows_absolute_and_home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        tool = FileWriteTool(require_dir=True)
+        assert tool.execute(path="~/a.txt", content="x").success is True
+        deep = tmp_path / "d" / "e.txt"
+        result = tool.execute(path=str(deep), content="x", create_dirs=True)
+        assert result.success is True

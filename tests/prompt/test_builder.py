@@ -179,6 +179,8 @@ def test_sections_expose_prompt_metadata(memory_dir: Path):
         "memory",
         "user",
         "current_time",
+        "working_dir",
+        "project_context",
         "session_context",
         "previous_state",
     ]
@@ -206,6 +208,76 @@ def test_sections_keep_frozen_file_content_stable(memory_dir: Path):
     second = builder.sections()
 
     assert first == second
+
+
+def test_working_dir_section_in_prompt() -> None:
+    import os
+
+    from openjarvis.prompt.builder import SystemPromptBuilder
+
+    builder = SystemPromptBuilder(
+        "You are Jarvis.", system_prompt_config=SystemPromptConfig()
+    )
+    prompt = builder.build()
+    assert "## Working Directory" in prompt
+    assert os.getcwd() in prompt
+    assert "working_dir" in [s.name for s in builder.sections()]
+
+
+def test_working_dir_can_be_turned_off() -> None:
+    from openjarvis.prompt.builder import SystemPromptBuilder
+
+    cfg = SystemPromptConfig(
+        include_current_time=False,
+        include_working_dir=False,
+        include_project_context=False,
+    )
+    builder = SystemPromptBuilder("You are Jarvis.", system_prompt_config=cfg)
+    assert builder.build() == "You are Jarvis."
+    assert builder.working_dir_section() == ""
+
+
+def test_project_context_section_shows_layout(tmp_path, monkeypatch) -> None:
+    import os
+
+    from openjarvis.prompt.builder import SystemPromptBuilder
+
+    (tmp_path / "src" / "pkg").mkdir(parents=True)
+    (tmp_path / "src" / "pkg" / "mod.py").write_text("x = 1")
+    (tmp_path / "README.md").write_text("# Demo project\nDoes things.")
+    (tmp_path / ".hidden").mkdir()
+    (tmp_path / "node_modules").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    builder = SystemPromptBuilder(
+        "You are Jarvis.", system_prompt_config=SystemPromptConfig()
+    )
+    section = builder.project_context_section()
+
+    assert "## Project" in section
+    assert "src/" in section
+    assert "README.md" in section
+    assert "src/pkg/:" in section
+    assert "mod.py" in section
+    assert "# Demo project" in section
+    assert ".hidden" not in section
+    assert "node_modules" not in section
+    assert os.getcwd() in builder.working_dir_section()
+
+
+def test_project_context_can_be_turned_off(tmp_path, monkeypatch) -> None:
+    from openjarvis.prompt.builder import SystemPromptBuilder
+
+    (tmp_path / "file.txt").write_text("hi")
+    monkeypatch.chdir(tmp_path)
+    cfg = SystemPromptConfig(
+        include_current_time=False,
+        include_working_dir=False,
+        include_project_context=False,
+    )
+    builder = SystemPromptBuilder("You are Jarvis.", system_prompt_config=cfg)
+    assert builder.build() == "You are Jarvis."
+    assert builder.project_context_section() == ""
 
 
 def test_missing_files_handled(tmp_path: Path):

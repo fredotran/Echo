@@ -63,6 +63,7 @@ class MCPServer:
         rate_limiter: Optional[Any] = None,
         agent_id: str = _MCP_AGENT_ID,
         allowed_dirs: Optional[List[str]] = None,
+        require_write_dir: bool = False,
     ) -> None:
         """Create an MCP server with the same dispatch gates as other agents.
 
@@ -75,10 +76,14 @@ class MCPServer:
 
         ``allowed_dirs`` supplies the active configuration's filesystem policy
         to auto-discovered filesystem tools; explicitly supplied tools keep
-        their own constructor policy.
+        their own constructor policy. ``require_write_dir`` forwards
+        ``security.require_write_dir`` so write tools reject bare filenames.
         """
         if tools is None:
-            tools = self._auto_discover_tools(allowed_dirs=allowed_dirs)
+            tools = self._auto_discover_tools(
+                allowed_dirs=allowed_dirs,
+                require_write_dir=require_write_dir,
+            )
         self._tools: Dict[str, BaseTool] = {t.spec.name: t for t in tools}
         self._executor = ToolExecutor(
             tools,
@@ -90,7 +95,9 @@ class MCPServer:
 
     @staticmethod
     def _auto_discover_tools(
-        *, allowed_dirs: Optional[List[str]] = None
+        *,
+        allowed_dirs: Optional[List[str]] = None,
+        require_write_dir: bool = False,
     ) -> List[BaseTool]:
         """Auto-discover all built-in tools by direct import.
 
@@ -194,12 +201,13 @@ class MCPServer:
 
         for cls in _tool_classes:
             try:
-                if getattr(cls, "tool_id", None) in {
-                    "file_read",
-                    "file_write",
-                    "apply_patch",
-                    "browser_screenshot",
-                }:
+                tool_id = getattr(cls, "tool_id", None)
+                if tool_id in {"file_read", "file_write", "apply_patch"}:
+                    kwargs: Dict[str, Any] = {"allowed_dirs": allowed_dirs}
+                    if tool_id in {"file_write", "apply_patch"}:
+                        kwargs["require_dir"] = require_write_dir
+                    tools.append(cls(**kwargs))
+                elif tool_id == "browser_screenshot":
                     tools.append(cls(allowed_dirs=allowed_dirs))
                 else:
                     tools.append(cls())
@@ -214,17 +222,14 @@ class MCPServer:
             for key in ToolRegistry.keys():
                 if key not in known_names:
                     try:
-                        kwargs = (
-                            {"allowed_dirs": allowed_dirs}
-                            if key
-                            in {
-                                "file_read",
-                                "file_write",
-                                "apply_patch",
-                                "browser_screenshot",
-                            }
-                            else {}
-                        )
+                        if key in {"file_read", "file_write", "apply_patch"}:
+                            kwargs: Dict[str, Any] = {"allowed_dirs": allowed_dirs}
+                            if key in {"file_write", "apply_patch"}:
+                                kwargs["require_dir"] = require_write_dir
+                        elif key == "browser_screenshot":
+                            kwargs = {"allowed_dirs": allowed_dirs}
+                        else:
+                            kwargs = {}
                         tool = ToolRegistry.create(key, **kwargs)
                         if isinstance(tool, BaseTool):
                             tools.append(tool)

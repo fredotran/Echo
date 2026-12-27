@@ -165,6 +165,7 @@ fallback_model = ""
 # provider = ""
 temperature = 0.7
 max_tokens = 1024
+# code_max_tokens = 0
 # top_p = 0.9
 # top_k = 40
 # repetition_penalty = 1.0
@@ -190,6 +191,7 @@ max_tokens = 1024
 |-------|------|---------|-------------|
 | `temperature` | float | `0.7` | Sampling temperature. Lower values produce more deterministic output. |
 | `max_tokens` | int | `1024` | Maximum number of tokens to generate per call. |
+| `code_max_tokens` | int | `0` | Token budget for turns the complexity scorer flags as code tasks (`has_code` signal), where answers often carry `file_write`/`apply_patch` payloads. `0` keeps `max_tokens` for every turn. An explicit per-call `max_tokens` always wins. |
 | `top_p` | float | `0.9` | Nucleus sampling probability mass. |
 | `top_k` | int | `40` | Top-k sampling: only consider the top-k tokens at each step. |
 | `repetition_penalty` | float | `1.0` | Penalize repeated tokens. Values > 1 reduce repetition. |
@@ -259,12 +261,14 @@ context_from_memory = true
 
 ---
 
-### `[system_prompt]` — Current Time and Time Zone
+### `[system_prompt]` — Current Time, Time Zone, and Working Directory
 
 ```toml
 [system_prompt]
 include_current_time = true
 timezone = "America/New_York"
+include_working_dir = true
+include_project_context = true
 ```
 
 When enabled, prompts include the current local time and zone after the cached
@@ -275,6 +279,21 @@ to the request and immediate workers it starts. Unknown zones are ignored.
 Queued and scheduled runs without a request use `timezone` from this section,
 then the server's local zone if it is unset. A previous browser request does not
 change this default. Set `include_current_time = false` to omit the time section.
+
+`include_working_dir` (default `true`) adds a **Working Directory** section with
+the process working directory, so the model can aim relative paths in file
+tools (`file_write`, `apply_patch`, `file_read`) at the directory the assistant
+was launched from — e.g. where `jarvis hydro` or `jarvis serve` was started.
+Set it to `false` to omit the section.
+
+`include_project_context` (default `true`) adds a **Project** section with a
+compact snapshot of the working directory: the top-level listing plus
+one-line contents of the important folders (hidden dirs, virtualenvs,
+`node_modules`, build output, etc. are skipped), and the first lines of the
+project README when one exists. It gives the model project awareness like a
+coding assistant before it spends tool calls on exploration. The snapshot is
+size-capped; deeper inspection stays with the file and shell tools. Set it to
+`false` to omit the section.
 
 ---
 
@@ -662,6 +681,8 @@ scan_output = true
 secret_scanner = true
 pii_scanner = true
 enforce_tool_confirmation = true
+# allowed_dirs = []
+# require_write_dir = false
 ```
 
 | Field | Type | Default | Description |
@@ -673,6 +694,8 @@ enforce_tool_confirmation = true
 | `secret_scanner` | bool | `true` | Enable secret detection (API keys, tokens, passwords). |
 | `pii_scanner` | bool | `true` | Enable PII detection (emails, SSNs, credit cards). |
 | `enforce_tool_confirmation` | bool | `true` | Accepted but **not currently enforced**. Whether you get prompts depends on the entry point. See [System Access](../user-guide/system-access.md#confirmation-behaviour). |
+| `allowed_dirs` | list | `[]` | Directories the file tools (`file_read`, `file_write`, `apply_patch`) may touch. Empty means unrestricted. |
+| `require_write_dir` | bool | `false` | When `true`, `file_write` and `apply_patch` reject paths with no directory component (a bare `name.py` would silently land in the working directory). The tool error tells the model to ask the user for the destination first — handy for voice assistants where "write a file" is ambiguous. `~` and absolute paths always qualify. |
 
 !!! tip "Choosing a security mode"
     Use `"warn"` during development to see what would be flagged without disrupting output.
