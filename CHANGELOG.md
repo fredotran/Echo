@@ -60,6 +60,32 @@ startup config, engine preload, `serve`, `ask`, the SDK and `jarvis config`,
 so Hydro keeps answering on a servable model instead of failing on a missing
 pull.
 
+**Hydro knows where it lives and what it is looking at.** System prompts now
+carry a **Working Directory** section — the launch directory, so relative
+file-tool paths land where the user started `jarvis hydro` — and a **Project**
+section: a compact snapshot of that directory (full top-level listing plus
+one-line contents of the important folders, with virtualenvs, `node_modules`
+and build output filtered out) and the first lines of the project README.
+Both are dynamic suffix sections gated by `system_prompt.include_working_dir`
+and `system_prompt.include_project_context` (default `true`), so the cached
+prompt prefix stays stable.
+
+**Code turns get a real token budget.** `[intelligence] code_max_tokens`
+(default `0` = keep `max_tokens`) gives turns the complexity scorer flags as
+code tasks (`has_code`) a larger generation budget, so `file_write` payloads
+no longer truncate at the chat-sized limit. An explicit per-call `max_tokens`
+always wins.
+
+**Voice-driven file writes ask for a destination.** With
+`security.require_write_dir = true`, `file_write` and `apply_patch` refuse
+paths that name a file but no folder — a bare `name.py` would silently land
+in the working directory. The refusal tells the model to ask the user which
+folder to use, so Hydro requests a destination (offered as numbered choices
+a spoken answer can pick with a single word) instead of guessing. `~` and
+absolute paths always qualify, the persona prompt maps spoken folder names
+onto the real project layout, and the file tools now expand `~` so "my
+Documents folder" resolves to the home directory.
+
 **Apple Foundation Models (AFM 3)** — a new in-process `afm` engine drives
 Apple's `apple-fm-sdk` directly, with no HTTP hop and no second process whose
 CPU draw would land inside the same energy measurement window. Install with

@@ -9,17 +9,38 @@ delegate whole tasks to managed agents.
 - **Wake word** — `Hydro`, detected locally with livekit-wakeword (ONNX), with
   barge-in, a follow-up window, and VAD filtering.
 - **Ears** — faster-whisper `large-v3-turbo` streaming transcription.
-- **Voice** — Kokoro TTS (`bm_george`) with per-sentence streaming playback.
+- **Voice** — Kokoro TTS (`bm_george`) or Kyutai Pocket TTS, with per-sentence
+  streaming playback: sentences reach the synthesizer as the model generates
+  them, so the first spoken words arrive with the first sentence.
 - **Hands** — 39 whitelisted tools: shell, git, files, web search, memory,
   knowledge, PDF, databases, skills — plus a `managed_agent` tool that lets
   Hydro delegate to persistent agents (**Sherlock** research, **Wolf** monitor,
   **Coder** reviewer, **Morning** daily briefing).
-- **Brain** — local Ollama models only; no cloud calls.
+- **Code-aware** — every prompt carries the working directory, a compact
+  project snapshot (top-level layout plus a README excerpt, virtualenvs and
+  build output filtered out) and the local time, so Hydro knows what it is
+  looking at before spending tool calls. Code-looking requests escalate to
+  the configured `model_code` model with a larger token budget
+  (`code_max_tokens`), so `file_write` payloads are not truncated.
+- **Writes with a destination** — ask Hydro to create a file and, when you do
+  not name a folder, it asks which one — as numbered choices you can answer
+  with a single word ("two", "the tools folder"). With
+  `security.require_write_dir = true`, bare filenames are refused outright so
+  nothing lands silently in the launch directory; `~` and absolute paths work
+  when you name a folder outside the project.
+- **Brain** — local Ollama models only; no cloud calls, with ordered
+  `fallback_models` chains and idle preloading so the first reply does not
+  pay model-load time.
 
 ```bash
 jarvis hydro            # start the assistant (Ctrl+C to stop)
 jarvis hydro --check    # verify mic / wake word / STT / TTS health
 ```
+
+Say **"Hydro, write a Python function that sorts a list of dictionaries"** and
+Hydro will ask where to put it — answer *"the tools folder"* or *"two"* and
+the file lands in `src/openjarvis/tools/`. Ask **"what does this project do?"**
+and it answers from the layout and README already in its context.
 
 Persona and voice tuning live in `~/.openjarvis/` (`config.toml`,
 `personas/hydro/SOUL.md`, `wake_words/hydro.onnx`). Full details:
