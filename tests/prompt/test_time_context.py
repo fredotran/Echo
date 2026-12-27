@@ -66,11 +66,11 @@ def test_builder_appends_time_after_cached_prefix(tmp_path, request_tz) -> None:
     assert prompt.startswith("You are Jarvis.\n\n## Current Time")
     assert "Africa/Cairo" in prompt
     names = [s.name for s in builder.sections()]
-    assert names[-1] == "current_time"
+    assert names[-2:] == ["current_time", "working_dir"]
 
 
 def test_builder_can_turn_time_off() -> None:
-    cfg = SystemPromptConfig(include_current_time=False)
+    cfg = SystemPromptConfig(include_current_time=False, include_working_dir=False)
     builder = SystemPromptBuilder("You are Jarvis.", system_prompt_config=cfg)
     assert builder.build() == "You are Jarvis."
     assert builder.current_time_section() == ""
@@ -84,6 +84,7 @@ def test_time_settings_loaded_from_config(tmp_path, enabled):
     path.write_text(
         '[system_prompt]\ntimezone = "America/New_York"\n'
         f"include_current_time = {str(enabled).lower()}\n"
+        "include_working_dir = false\n"
     )
     config = load_config(path)
     builder = SystemPromptBuilder("Jarvis", system_prompt_config=config.system_prompt)

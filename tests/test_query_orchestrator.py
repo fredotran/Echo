@@ -91,6 +91,69 @@ class TestAskDirectEngineMode:
         assert engine.calls[0]["max_tokens"] == 77
 
 
+class TestCodeTurnTokenBudget:
+    """Code-flagged turns get ``code_max_tokens`` instead of ``max_tokens``."""
+
+    @staticmethod
+    def _code_config(**overrides):
+        config = JarvisConfig()
+        config.intelligence.max_tokens = 512
+        config.intelligence.code_max_tokens = 4096
+        for key, value in overrides.items():
+            setattr(config.intelligence, key, value)
+        return config
+
+    def test_code_turn_uses_code_max_tokens(self):
+        engine = _FakeEngine({"content": "def f(): ..."})
+        system = _FakeSystem(
+            config=self._code_config(), engine=engine, agent_name="none"
+        )
+        orchestrator = QueryOrchestrator(system)
+
+        orchestrator.ask("Write a Python function that sorts a list", context=False)
+
+        assert engine.calls[0]["max_tokens"] == 4096
+
+    def test_non_code_turn_keeps_max_tokens(self):
+        engine = _FakeEngine({"content": "sunny"})
+        system = _FakeSystem(
+            config=self._code_config(), engine=engine, agent_name="none"
+        )
+        orchestrator = QueryOrchestrator(system)
+
+        orchestrator.ask("what is the weather", context=False)
+
+        assert engine.calls[0]["max_tokens"] == 512
+
+    def test_code_max_tokens_zero_keeps_default(self):
+        engine = _FakeEngine({"content": "def f(): ..."})
+        system = _FakeSystem(
+            config=self._code_config(code_max_tokens=0),
+            engine=engine,
+            agent_name="none",
+        )
+        orchestrator = QueryOrchestrator(system)
+
+        orchestrator.ask("Write a Python function that sorts a list", context=False)
+
+        assert engine.calls[0]["max_tokens"] == 512
+
+    def test_explicit_max_tokens_not_overridden(self):
+        engine = _FakeEngine({"content": "def f(): ..."})
+        system = _FakeSystem(
+            config=self._code_config(), engine=engine, agent_name="none"
+        )
+        orchestrator = QueryOrchestrator(system)
+
+        orchestrator.ask(
+            "Write a Python function that sorts a list",
+            context=False,
+            max_tokens=128,
+        )
+
+        assert engine.calls[0]["max_tokens"] == 128
+
+
 class TestAskAgentRouting:
     def test_agent_none_stays_on_engine(self):
         engine = _FakeEngine({"content": "engine path"})

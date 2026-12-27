@@ -626,6 +626,11 @@ class IntelligenceConfig:
     # Generation defaults (overridable per-call)
     temperature: float = 0.7
     max_tokens: int = 1024
+    # Token budget for turns the complexity scorer flags as code tasks
+    # (``has_code`` signal). Code answers often carry a file_write /
+    # apply_patch payload that exceeds ``max_tokens``; 0 keeps
+    # ``max_tokens`` for every turn.
+    code_max_tokens: int = 0
     top_p: float = 0.9
     top_k: int = 40
     repetition_penalty: float = 1.0
@@ -1770,6 +1775,10 @@ class SystemPromptConfig:
     # "Africa/Cairo"; empty uses the server machine's zone. The web UI sends
     # the device's zone (or the one picked in Settings) per request instead.
     include_current_time: bool = True
+    # Tell the model the process working directory so it can aim relative
+    # file-tool paths (file_write, apply_patch, file_read) where the user
+    # launched the assistant from.
+    include_working_dir: bool = True
     timezone: str = ""
 
 
@@ -2413,7 +2422,7 @@ host = "http://localhost:8080"
 [intelligence]
 default_model = "{model}"{model_comment}
 fallback_model = ""
-# fallback_models = []          # Ordered fallbacks tried when default_model is unavailable
+# fallback_models = []          # Ordered fallbacks when default_model is unavailable
 # model_path = ""              # Local weights (HF repo, GGUF file, etc.)
 # checkpoint_path = ""         # Checkpoint/adapter path
 # quantization = "none"        # none, fp8, int8, int4, gguf_q4, gguf_q8
@@ -2421,6 +2430,7 @@ fallback_model = ""
 # provider = ""                # local, openai, anthropic, google
 temperature = 0.7
 max_tokens = 1024
+# code_max_tokens = 0            # Token budget for code-flagged turns (0 = max_tokens)
 # top_p = 0.9
 # top_k = 40
 # repetition_penalty = 1.0

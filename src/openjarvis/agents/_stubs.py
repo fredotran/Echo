@@ -16,8 +16,8 @@ from typing import Any, Callable, Dict, List, Optional
 from openjarvis.core.config import load_config
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.types import Conversation, Message, Role, ToolResult
-from openjarvis.engine._stubs import InferenceEngine
 from openjarvis.engine._stream_sync import generate_stream_sync
+from openjarvis.engine._stubs import InferenceEngine
 
 _ALLOWED_ENGINE_OPTION_KEYS = frozenset({"num_ctx", "num_gpu"})
 
@@ -186,8 +186,9 @@ class BaseAgent(ABC):
         system prompt and bypass ``_build_messages`` (and thus the prompt
         builder). This lets them honor the same persona files as one-shot
         ``jarvis ask`` (#376) by *appending* persona to — never replacing —
-        their specialized instructions. The user's current time section is
-        appended the same way. No-op when no ``prompt_builder`` is wired.
+        their specialized instructions. The user's current time and working
+        directory sections are appended the same way. No-op when no
+        ``prompt_builder`` is wired.
         """
         if self._prompt_builder is None:
             return system_prompt
@@ -196,6 +197,7 @@ class BaseAgent(ABC):
             for part in (
                 self._prompt_builder.persona_sections(),
                 self._prompt_builder.current_time_section(),
+                self._prompt_builder.working_dir_section(),
             )
             if part
         )

@@ -22,14 +22,13 @@ class QueryOrchestrator:
     def __init__(self, system: OrchestratorDeps) -> None:
         self._system = system
 
-    def _resolve_turn_model(self, query: str) -> str:
-        """Pick the model for this turn.
+    def _resolve_turn(self, query: str) -> tuple[str, bool]:
+        """Pick the model for this turn and flag code-looking queries.
 
-        Defaults to the system model. When the ``model_code`` / ``model_long``
-        presets are configured and the query looks like a code task or scores
-        above the complexity threshold, the matching preset is used instead —
-        provided the engine can actually serve it. Presets left empty keep the
-        historical single-model behavior.
+        Returns ``(model, is_code_turn)``. ``is_code_turn`` mirrors the
+        complexity scorer's ``has_code`` signal regardless of which model
+        was selected — callers use it to give code turns a larger
+        ``max_tokens`` budget (file-writing tool payloads need the room).
         """
         s = self._system
         intel = s.config.intelligence
@@ -39,20 +38,20 @@ class QueryOrchestrator:
 
             result = score_complexity(query)
             signals = result.signals
-            if signals.get("has_code"):
+            is_code = bool(signals.get("has_code"))
+            if is_code:
                 upgrade = intel.model_code or intel.model_long
-            elif (
-                result.score >= _ESCALATION_COMPLEXITY_THRESHOLD
-                or signals.get("has_reasoning")
+            elif result.score >= _ESCALATION_COMPLEXITY_THRESHOLD or signals.get(
+                "has_reasoning"
             ):
                 upgrade = intel.model_long or intel.model_code
             else:
                 upgrade = ""
         except Exception as exc:
             logger.debug("Complexity scoring failed, keeping %r: %s", base, exc)
-            return base
+            return base, False
         if not upgrade or upgrade == base:
-            return base
+            return base, is_code
         try:
             available = s.engine.list_models() or []
         except Exception:
@@ -63,9 +62,20 @@ class QueryOrchestrator:
                 upgrade,
                 base,
             )
-            return base
+            return base, is_code
         logger.info("Complex turn: upgrading model %r → %r", base, upgrade)
-        return upgrade
+        return upgrade, is_code
+
+    def _resolve_turn_model(self, query: str) -> str:
+        """Pick the model for this turn.
+
+        Defaults to the system model. When the ``model_code`` / ``model_long``
+        presets are configured and the query looks like a code task or scores
+        above the complexity threshold, the matching preset is used instead —
+        provided the engine can actually serve it. Presets left empty keep the
+        historical single-model behavior.
+        """
+        return self._resolve_turn(query)[0]
 
     def ask(
         self,
@@ -93,10 +103,13 @@ class QueryOrchestrator:
         s = self._system
         if temperature is None:
             temperature = s.config.intelligence.temperature
+
+        turn_model, code_turn = self._resolve_turn(query)
+
         if max_tokens is None:
             max_tokens = s.config.intelligence.max_tokens
-
-        turn_model = self._resolve_turn_model(query)
+            if code_turn and s.config.intelligence.code_max_tokens > 0:
+                max_tokens = s.config.intelligence.code_max_tokens
         messages = [Message(role=Role.USER, content=query)]
 
         if context and s.config.agent.context_from_memory:
@@ -369,8 +382,7 @@ class QueryOrchestrator:
             try:
                 run_params = inspect.signature(ag.run).parameters
                 accepts_sentence_cb = "on_sentence" in run_params or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD
-                    for p in run_params.values()
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in run_params.values()
                 )
             except (TypeError, ValueError):
                 accepts_sentence_cb = False

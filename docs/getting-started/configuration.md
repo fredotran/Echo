@@ -165,6 +165,7 @@ fallback_model = ""
 # provider = ""
 temperature = 0.7
 max_tokens = 1024
+# code_max_tokens = 0
 # top_p = 0.9
 # top_k = 40
 # repetition_penalty = 1.0
@@ -190,6 +191,7 @@ max_tokens = 1024
 |-------|------|---------|-------------|
 | `temperature` | float | `0.7` | Sampling temperature. Lower values produce more deterministic output. |
 | `max_tokens` | int | `1024` | Maximum number of tokens to generate per call. |
+| `code_max_tokens` | int | `0` | Token budget for turns the complexity scorer flags as code tasks (`has_code` signal), where answers often carry `file_write`/`apply_patch` payloads. `0` keeps `max_tokens` for every turn. An explicit per-call `max_tokens` always wins. |
 | `top_p` | float | `0.9` | Nucleus sampling probability mass. |
 | `top_k` | int | `40` | Top-k sampling: only consider the top-k tokens at each step. |
 | `repetition_penalty` | float | `1.0` | Penalize repeated tokens. Values > 1 reduce repetition. |
@@ -259,12 +261,13 @@ context_from_memory = true
 
 ---
 
-### `[system_prompt]` — Current Time and Time Zone
+### `[system_prompt]` — Current Time, Time Zone, and Working Directory
 
 ```toml
 [system_prompt]
 include_current_time = true
 timezone = "America/New_York"
+include_working_dir = true
 ```
 
 When enabled, prompts include the current local time and zone after the cached
@@ -275,6 +278,12 @@ to the request and immediate workers it starts. Unknown zones are ignored.
 Queued and scheduled runs without a request use `timezone` from this section,
 then the server's local zone if it is unset. A previous browser request does not
 change this default. Set `include_current_time = false` to omit the time section.
+
+`include_working_dir` (default `true`) adds a **Working Directory** section with
+the process working directory, so the model can aim relative paths in file
+tools (`file_write`, `apply_patch`, `file_read`) at the directory the assistant
+was launched from — e.g. where `jarvis hydro` or `jarvis serve` was started.
+Set it to `false` to omit the section.
 
 ---
 
