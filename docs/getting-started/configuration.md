@@ -681,6 +681,8 @@ scan_output = true
 secret_scanner = true
 pii_scanner = true
 enforce_tool_confirmation = true
+# allowed_dirs = []
+# require_write_dir = false
 ```
 
 | Field | Type | Default | Description |
@@ -692,6 +694,8 @@ enforce_tool_confirmation = true
 | `secret_scanner` | bool | `true` | Enable secret detection (API keys, tokens, passwords). |
 | `pii_scanner` | bool | `true` | Enable PII detection (emails, SSNs, credit cards). |
 | `enforce_tool_confirmation` | bool | `true` | Accepted but **not currently enforced**. Whether you get prompts depends on the entry point. See [System Access](../user-guide/system-access.md#confirmation-behaviour). |
+| `allowed_dirs` | list | `[]` | Directories the file tools (`file_read`, `file_write`, `apply_patch`) may touch. Empty means unrestricted. |
+| `require_write_dir` | bool | `false` | When `true`, `file_write` and `apply_patch` reject paths with no directory component (a bare `name.py` would silently land in the working directory). The tool error tells the model to ask the user for the destination first — handy for voice assistants where "write a file" is ambiguous. `~` and absolute paths always qualify. |
 
 !!! tip "Choosing a security mode"
     Use `"warn"` during development to see what would be flagged without disrupting output.

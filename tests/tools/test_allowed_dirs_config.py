@@ -229,3 +229,44 @@ def test_configured_home_directory_is_expanded(tmp_path, monkeypatch):
     write = FileWriteTool(allowed_dirs=["~/allowed"])
     assert write.execute(path="note.txt", content="home").success
     assert (tmp_path / "allowed" / "note.txt").read_text() == "home"
+
+
+def test_file_tool_kwargs_passes_require_dir_only_to_writers():
+    from openjarvis.tools._paths import file_tool_kwargs
+
+    cfg = SimpleNamespace(
+        security=SimpleNamespace(allowed_dirs=[], require_write_dir=True)
+    )
+    assert file_tool_kwargs("file_write", cfg)["require_dir"] is True
+    assert file_tool_kwargs("apply_patch", cfg)["require_dir"] is True
+    assert "require_dir" not in file_tool_kwargs("file_read", cfg)
+    assert "require_dir" not in file_tool_kwargs("browser_screenshot", cfg)
+
+
+def test_file_tool_kwargs_require_dir_defaults_off():
+    from openjarvis.tools._paths import file_tool_kwargs
+
+    cfg = SimpleNamespace(
+        security=SimpleNamespace(allowed_dirs=[], require_write_dir=False)
+    )
+    assert file_tool_kwargs("file_write", cfg)["require_dir"] is False
+
+
+@pytest.mark.parametrize(
+    "path_str",
+    ["x.py", "./x.py", "  x.py  "],
+)
+def test_bare_write_path_error_flags_filenames(path_str):
+    from openjarvis.tools._paths import bare_write_path_error
+
+    assert bare_write_path_error(path_str) is not None
+
+
+@pytest.mark.parametrize(
+    "path_str",
+    ["dir/x.py", "src/openjarvis/tools/x.py", "/abs/x.py", "~/x.py", "dir/../x.py"],
+)
+def test_bare_write_path_error_allows_pathed_names(path_str):
+    from openjarvis.tools._paths import bare_write_path_error
+
+    assert bare_write_path_error(path_str) is None

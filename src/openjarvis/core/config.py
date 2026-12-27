@@ -1533,6 +1533,11 @@ class SecurityConfig:
     profile: str = ""
     # Directories file_read/file_write may touch; empty means unrestricted.
     allowed_dirs: List[str] = field(default_factory=list)
+    # When true, file_write/apply_patch reject paths with no directory
+    # component (a bare filename would silently land in the cwd). The tool
+    # error tells the model to ask the user for the destination first —
+    # useful for voice assistants where "write x.py" is ambiguous.
+    require_write_dir: bool = False
     vault_key_path: str = field(
         default_factory=lambda: str(get_config_dir() / ".vault_key")
     )
@@ -2581,6 +2586,8 @@ secret_scanner = true
 pii_scanner = true
 enforce_tool_confirmation = true
 ssrf_protection = true
+# allowed_dirs = []             # Restrict file tools to these directories
+# require_write_dir = false     # Reject bare filenames in file_write/apply_patch
 # rate_limit_enabled = false
 # rate_limit_rpm = 60
 # rate_limit_burst = 10

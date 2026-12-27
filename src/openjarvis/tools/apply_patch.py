@@ -195,10 +195,15 @@ class ApplyPatchTool(BaseTool):
 
     tool_id = "apply_patch"
 
-    def __init__(self, allowed_dirs: Optional[List[str]] = None) -> None:
+    def __init__(
+        self,
+        allowed_dirs: Optional[List[str]] = None,
+        require_dir: bool = False,
+    ) -> None:
         self._allowed_dirs = [
             Path(d).expanduser().resolve() for d in resolve_allowed_dirs(allowed_dirs)
         ]
+        self._require_dir = require_dir
 
     def _is_path_allowed(self, path: Path) -> bool:
         if not self._allowed_dirs:
@@ -276,6 +281,16 @@ class ApplyPatchTool(BaseTool):
             )
 
         path = Path(target).expanduser()
+        if self._require_dir:
+            from openjarvis.tools._paths import bare_write_path_error
+
+            refusal = bare_write_path_error(target)
+            if refusal is not None:
+                return ToolResult(
+                    tool_name="apply_patch",
+                    content=refusal,
+                    success=False,
+                )
         if not path.is_absolute() and self._allowed_dirs:
             path = self._allowed_dirs[0] / path
 

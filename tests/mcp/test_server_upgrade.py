@@ -78,7 +78,7 @@ class TestAutoDiscovery:
             MCPServer._auto_discover_tools(allowed_dirs=["/sandbox"])
 
         assert create_tool.call_args_list == [
-            call("apply_patch", allowed_dirs=["/sandbox"]),
+            call("apply_patch", allowed_dirs=["/sandbox"], require_dir=False),
             call("browser_screenshot", allowed_dirs=["/sandbox"]),
         ]
 
