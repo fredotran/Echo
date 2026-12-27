@@ -66,6 +66,10 @@ class SystemPromptBuilder:
             # empty prefix).
             sep = "\n\n" if self._frozen_prefix or time_section else ""
             parts.append(f"{sep}{working_dir_section}")
+        project_section = self.project_context_section()
+        if project_section:
+            sep = "\n\n" if any(parts) else ""
+            parts.append(f"{sep}{project_section}")
         if self._session_context:
             parts.append(f"\n\n## Session Context\n\n{self._session_context}")
         if self._previous_state:
@@ -98,6 +102,43 @@ class SystemPromptBuilder:
             "(or against the configured allowed directory when one is set)."
         )
 
+    def project_context_section(self) -> str:
+        """A compact snapshot of the working directory, or "" when off.
+
+        Shows the directory layout (depth-limited, truncated) plus a
+        README excerpt so the model orients itself like a coding
+        assistant before spending tool calls on exploration. Dynamic
+        like the time/working-dir sections — kept out of the frozen
+        prefix so the cached prefix stays stable.
+        """
+        if not self._sp_config.include_project_context:
+            return ""
+        from openjarvis.prompt.project_context import (
+            project_snapshot,
+            readme_excerpt,
+        )
+
+        try:
+            root = Path(os.getcwd())
+        except OSError:
+            return ""
+        snapshot = project_snapshot(root)
+        readme = readme_excerpt(root)
+        if not snapshot and not readme:
+            return ""
+        parts = ["## Project", ""]
+        if snapshot:
+            parts.append("Directory layout (truncated):")
+            parts.append(snapshot)
+        if readme:
+            parts += ["", "README (first lines):", readme]
+        parts += [
+            "",
+            "Explore deeper with file_read and shell_exec before answering"
+            " questions about this code.",
+        ]
+        return "\n".join(parts)
+
     def sections(self) -> list[PromptSection]:
         """Return prompt sections with lightweight cache/debug metadata."""
         sections = [*self._get_frozen_sections()]
@@ -118,6 +159,16 @@ class SystemPromptBuilder:
                     name="working_dir",
                     content=working_dir_section,
                     source="working_dir",
+                    cache_segment="dynamic_suffix",
+                )
+            )
+        project_section = self.project_context_section()
+        if project_section:
+            sections.append(
+                PromptSection(
+                    name="project_context",
+                    content=project_section,
+                    source="project_context",
                     cache_segment="dynamic_suffix",
                 )
             )

@@ -268,6 +268,7 @@ context_from_memory = true
 include_current_time = true
 timezone = "America/New_York"
 include_working_dir = true
+include_project_context = true
 ```
 
 When enabled, prompts include the current local time and zone after the cached
@@ -284,6 +285,15 @@ the process working directory, so the model can aim relative paths in file
 tools (`file_write`, `apply_patch`, `file_read`) at the directory the assistant
 was launched from — e.g. where `jarvis hydro` or `jarvis serve` was started.
 Set it to `false` to omit the section.
+
+`include_project_context` (default `true`) adds a **Project** section with a
+compact snapshot of the working directory: the top-level listing plus
+one-line contents of the important folders (hidden dirs, virtualenvs,
+`node_modules`, build output, etc. are skipped), and the first lines of the
+project README when one exists. It gives the model project awareness like a
+coding assistant before it spends tool calls on exploration. The snapshot is
+size-capped; deeper inspection stays with the file and shell tools. Set it to
+`false` to omit the section.
 
 ---
 

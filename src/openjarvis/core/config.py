@@ -1779,6 +1779,10 @@ class SystemPromptConfig:
     # file-tool paths (file_write, apply_patch, file_read) where the user
     # launched the assistant from.
     include_working_dir: bool = True
+    # Add a compact directory snapshot + README excerpt so the model knows
+    # the project's layout like a coding assistant, before spending tool
+    # calls on exploration.
+    include_project_context: bool = True
     timezone: str = ""
 
 

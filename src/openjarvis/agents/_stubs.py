@@ -186,9 +186,9 @@ class BaseAgent(ABC):
         system prompt and bypass ``_build_messages`` (and thus the prompt
         builder). This lets them honor the same persona files as one-shot
         ``jarvis ask`` (#376) by *appending* persona to — never replacing —
-        their specialized instructions. The user's current time and working
-        directory sections are appended the same way. No-op when no
-        ``prompt_builder`` is wired.
+        their specialized instructions. The user's current time, working
+        directory, and project-context sections are appended the same way.
+        No-op when no ``prompt_builder`` is wired.
         """
         if self._prompt_builder is None:
             return system_prompt
@@ -198,6 +198,7 @@ class BaseAgent(ABC):
                 self._prompt_builder.persona_sections(),
                 self._prompt_builder.current_time_section(),
                 self._prompt_builder.working_dir_section(),
+                self._prompt_builder.project_context_section(),
             )
             if part
         )
