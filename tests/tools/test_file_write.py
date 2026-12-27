@@ -163,3 +163,10 @@ class TestFileWriteTool:
         )
         assert result.success is False
         assert "Invalid mode" in result.content
+
+    def test_tilde_expands_to_home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        tool = FileWriteTool()
+        result = tool.execute(path="~/notes.txt", content="hi")
+        assert result.success is True
+        assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "hi"
