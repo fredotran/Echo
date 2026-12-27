@@ -43,10 +43,16 @@ class ManagedAgentTool(BaseTool):
         # Voice turns have no TTY: when the operator disables confirmation
         # enforcement, let delegated ticks auto-approve tools like
         # shell_exec/git_commit — the same policy the voice orchestrator and
-        # the managed-agent HTTP routes already apply.
+        # the managed-agent HTTP routes already apply. When
+        # [security] confirm_tools is non-empty this auto-approve is NOT
+        # installed: a background tick cannot ask the user aloud, so gated
+        # tools must fail closed instead of silently running.
         security = getattr(getattr(system, "config", None), "security", None)
-        if security is not None and not getattr(
-            security, "enforce_tool_confirmation", True
+        confirm_tools = getattr(security, "confirm_tools", None) if security else None
+        if (
+            security is not None
+            and not getattr(security, "enforce_tool_confirmation", True)
+            and not confirm_tools
         ):
             executor = getattr(system, "agent_executor", None)
             if executor is not None and getattr(executor, "_confirm_callback", None) is None:

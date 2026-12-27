@@ -242,6 +242,11 @@ def create_app(
             or getattr(agent, "_runtime_agent_id", "")
             or getattr(agent, "agent_id", "")
         ),
+        confirm_tools=(
+            getattr(getattr(config, "security", None), "confirm_tools", None)
+            if config is not None
+            else None
+        ),
         overwrite=False,
         synchronize_runtime_cache=True,
     )

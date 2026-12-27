@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from openjarvis.core.config import load_config
 from openjarvis.core.events import EventBus, EventType
@@ -491,6 +491,7 @@ class ToolUsingAgent(BaseAgent):
         rate_limiter: Optional[Any] = None,
         interactive: bool = False,
         confirm_callback: Optional[Any] = None,
+        confirm_tools: Optional[Iterable[str]] = None,
         skill_few_shot_examples: Optional[List[str]] = None,
         prompt_builder: Optional[Any] = None,
     ) -> None:
@@ -519,6 +520,7 @@ class ToolUsingAgent(BaseAgent):
             agent_id=_aid,
             interactive=interactive,
             confirm_callback=confirm_callback,
+            confirm_tools=confirm_tools,
             rate_limiter=rate_limiter,
         )
         # Resolve max_turns: explicit arg > config > class default > 10

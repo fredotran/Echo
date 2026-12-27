@@ -50,6 +50,19 @@ _POST_PLAYBACK_GATE_SECONDS = 0.4
 # its first syllable, so the gate is much shorter than a full playback's.
 _BARGE_TAIL_GATE_SECONDS = 0.15
 
+# Spoken answers accepted for tool confirmations. A refusal is checked first
+# so "no, don't" can never be read as an approval; anything else — silence,
+# timeout, off-topic speech — fails closed.
+_CONFIRM_NO = re.compile(
+    r"\b(?:no|nope|nah|cancel|deny|denied|negative|stop|never|don'?t)\b",
+    re.IGNORECASE,
+)
+_CONFIRM_YES = re.compile(
+    r"\b(?:yes|yeah|yep|yup|confirm|confirmed|ok(?:ay)?|go ahead|do it|"
+    r"approve|approved|sure|oui|si|d'?accord|vas-y|confirmé)\b",
+    re.IGNORECASE,
+)
+
 
 class VoiceState(str, Enum):
     """States of the always-on voice loop."""
@@ -175,6 +188,18 @@ class VoiceChannel(BaseChannel):
         # ``wire_channel`` picks it up via ``getattr(channel, "sentence_callback")``
         # and passes it to ``system.ask(on_sentence=...)``; None = blocking reply.
         self.sentence_callback: Optional[Callable[[str], bool]] = None
+
+        # Tool-confirmation hook: ``wire_channel`` picks this up like
+        # sentence_callback and routes it into ``system.ask`` so gated tools
+        # (requires_confirmation or [security] confirm_tools) ask aloud
+        # yes/no instead of auto-approving or failing closed. It runs on the
+        # voice thread while the agent loop is blocked inside the handler —
+        # the microphone is free because the main loop is inside
+        # ``_handle_utterance`` and no barge listener runs in PROCESSING.
+        self.confirm_callback: Optional[Callable[[str], bool]] = (
+            self._confirm_tool_call
+        )
+        self._confirm_lock = threading.Lock()
 
     # -- connection lifecycle ---------------------------------------------------
 
@@ -893,6 +918,77 @@ class VoiceChannel(BaseChannel):
     def _gate_input(self, seconds: float) -> None:
         """Ignore audio captured before now + *seconds* (anti-feedback)."""
         self._input_gate_until = max(self._input_gate_until, time.time() + seconds)
+
+    # -- tool confirmation (spoken yes/no) ----------------------------------------
+
+    def _confirm_tool_call(self, prompt: str) -> bool:
+        """Ask the user aloud whether a gated tool may run. Fail-closed.
+
+        Called synchronously from ``ToolExecutor.execute`` on the voice
+        thread: the main loop is blocked inside ``_handle_utterance``, so
+        the microphone queue is exclusively ours. The prompt is spoken,
+        the acoustic tail is gated, then a short utterance is captured and
+        transcribed. Only an explicit yes approves; silence, timeout,
+        ambiguous or off-topic answers refuse.
+        """
+        try:
+            with self._confirm_lock:
+                with self._playback_lock:
+                    # A stale abort flag (e.g. an earlier barge-in this turn)
+                    # must not cut the question itself.
+                    self._speak_abort.clear()
+                    self._speak(prompt)
+                self._gate_input(0.3)
+                answer = self._listen_confirmation()
+            logger.info("Tool confirmation answer: %r", answer or "<none>")
+            if not answer:
+                return False
+            if _CONFIRM_NO.search(answer):
+                return False
+            return bool(_CONFIRM_YES.search(answer))
+        except Exception:
+            logger.exception("Voice tool confirmation failed")
+            return False
+
+    def _listen_confirmation(self) -> str:
+        """Capture one short utterance for a yes/no answer. "" -> silence."""
+        from openjarvis.speech.capture import pcm_rms
+
+        capture = self._get_capture()
+        cfg = self._voice_cfg
+        started_at = time.monotonic()
+        deadline = started_at + cfg.confirm_timeout_seconds
+        frames: List[bytes] = []
+        speech_started = False
+        silence_frames = 0
+        while time.monotonic() < deadline:
+            try:
+                pcm, captured_at = capture.read(timeout=0.5)
+            except queue.Empty:
+                continue
+            if captured_at < self._input_gate_until:
+                continue
+            frames.append(pcm)
+            if pcm_rms(pcm) > cfg.silence_threshold:
+                speech_started = True
+                silence_frames = 0
+            else:
+                silence_frames += 1
+            if not speech_started:
+                continue
+            elapsed = time.monotonic() - started_at
+            if (
+                silence_frames * self._frame_seconds >= cfg.silence_seconds
+                or elapsed >= cfg.max_utterance_seconds
+            ):
+                break
+        if not frames or not speech_started:
+            return ""
+        try:
+            return self._transcribe(frames)
+        except Exception:
+            logger.exception("Confirmation transcription failed")
+            return ""
 
     def _set_state(self, state: VoiceState) -> None:
         if self._state is state:

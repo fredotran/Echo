@@ -995,3 +995,77 @@ def test_speak_stream_sentence_returns_false_on_abort(monkeypatch):
         assert not any("More text" in s for s in tts.synthesized)
     finally:
         channel.disconnect()
+
+
+# ---------------------------------------------------------------------------
+# Spoken tool confirmation (confirm_callback)
+# ---------------------------------------------------------------------------
+
+
+def _feed_answer(capture: FakeCapture, speech: bool = True) -> None:
+    """Queue a yes/no-shaped utterance with timestamps past the input gate."""
+    future = time.time() + 1.0
+    frame = SPEECH if speech else SILENCE
+    for _ in range(3):
+        capture.feed(frame, ts=future)
+    for _ in range(3):
+        capture.feed(SILENCE, ts=future)
+
+
+def test_confirm_callback_approves_on_yes(monkeypatch):
+    channel, capture, stt, tts, _ = _make_channel(
+        monkeypatch, stt_text="yes", confirm_timeout_seconds=2.0
+    )
+    try:
+        _feed_answer(capture)
+        assert channel.confirm_callback("Allow execution of tool 'x'?") is True
+        assert any("Allow execution" in s for s in tts.synthesized)
+    finally:
+        channel.disconnect()
+
+
+def test_confirm_callback_refuses_on_no(monkeypatch):
+    channel, capture, stt, tts, _ = _make_channel(
+        monkeypatch, stt_text="no", confirm_timeout_seconds=2.0
+    )
+    try:
+        _feed_answer(capture)
+        assert channel.confirm_callback("Allow execution of tool 'x'?") is False
+    finally:
+        channel.disconnect()
+
+
+def test_confirm_callback_refuses_on_ambiguous(monkeypatch):
+    channel, capture, stt, tts, _ = _make_channel(
+        monkeypatch, stt_text="what time is it", confirm_timeout_seconds=2.0
+    )
+    try:
+        _feed_answer(capture)
+        assert channel.confirm_callback("Allow execution of tool 'x'?") is False
+    finally:
+        channel.disconnect()
+
+
+def test_confirm_callback_refuses_on_silence(monkeypatch):
+    channel, capture, stt, tts, _ = _make_channel(
+        monkeypatch, stt_text="yes", confirm_timeout_seconds=0.4
+    )
+    try:
+        # Only gated/silent audio — nothing above the VAD threshold arrives.
+        future = time.time() + 1.0
+        for _ in range(10):
+            capture.feed(SILENCE, ts=future)
+        assert channel.confirm_callback("Allow execution of tool 'x'?") is False
+    finally:
+        channel.disconnect()
+
+
+def test_confirm_callback_refusal_wins_over_affirmative(monkeypatch):
+    channel, capture, stt, tts, _ = _make_channel(
+        monkeypatch, stt_text="no, don't do it", confirm_timeout_seconds=2.0
+    )
+    try:
+        _feed_answer(capture)
+        assert channel.confirm_callback("Allow execution of tool 'x'?") is False
+    finally:
+        channel.disconnect()

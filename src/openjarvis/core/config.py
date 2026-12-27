@@ -1459,6 +1459,9 @@ class VoiceChannelConfig:
     # word (the normal follow_up_seconds applies to full replies). Set to 0
     # or less to reuse follow_up_seconds instead.
     barge_in_timeout_seconds: float = 2.0
+    # Global deadline for a spoken tool-confirmation answer ("Allow
+    # execution of tool 'X'?"). No answer in time = refusal (fail-closed).
+    confirm_timeout_seconds: float = 6.0
     # Preload the chat LLM into memory while Hydro idles, and refresh it so
     # Ollama's idle eviction (5 min by default) never cold-starts a voice turn.
     # The model is read from [intelligence] at startup — changing model_chat
@@ -1538,6 +1541,13 @@ class SecurityConfig:
     # error tells the model to ask the user for the destination first —
     # useful for voice assistants where "write x.py" is ambiguous.
     require_write_dir: bool = False
+    # Tool names submitted to the confirmation prompt even when their
+    # ToolSpec.requires_confirmation is False. Empty = only the hard-coded
+    # gated tools (shell_exec, git_commit, agent_kill) ask. Channels that
+    # can answer (voice yes/no, chat TTY) get a real prompt; paths without
+    # a callback keep the enforce_tool_confirmation policy (auto-approve
+    # when false, fail-closed when true).
+    confirm_tools: List[str] = field(default_factory=list)
     vault_key_path: str = field(
         default_factory=lambda: str(get_config_dir() / ".vault_key")
     )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import uuid
-from typing import Any, Dict, Iterable
+from typing import Any, Dict, Iterable, Optional
 
 
 def _accepts_kwarg(agent_cls: Any, name: str) -> bool:
@@ -26,6 +26,7 @@ def agent_security_kwargs(
     capability_policy: Any = None,
     rate_limiter: Any = None,
     agent_id: str = "",
+    confirm_tools: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
     """Build supported tool-security kwargs for an agent constructor.
 
@@ -47,6 +48,7 @@ def agent_security_kwargs(
         "capability_policy": capability_policy,
         "rate_limiter": rate_limiter,
         "agent_id": agent_id,
+        "confirm_tools": confirm_tools,
     }
     return {
         name: value
@@ -62,6 +64,7 @@ def wire_agent_security(
     capability_policy: Any = None,
     rate_limiter: Any = None,
     agent_id: str = "",
+    confirm_tools: Optional[Iterable[str]] = None,
     overwrite: bool = True,
     synchronize_runtime_cache: bool = False,
 ) -> None:
@@ -130,6 +133,17 @@ def wire_agent_security(
         # different principal even though the server labels the run with
         # ``agent_name``.
         executor._agent_id = agent_id
+    if confirm_tools is not None and (
+        overwrite or not getattr(executor, "_confirm_tools", None)
+    ):
+        # [security] confirm_tools: extra tool names routed through the
+        # confirmation gate. Set post-construction so it also reaches
+        # executors built before this wiring ran.
+        executor._confirm_tools = frozenset(
+            str(name).strip()
+            for name in confirm_tools
+            if str(name).strip()
+        )
 
 
 def execute_secured_tool(

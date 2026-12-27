@@ -464,6 +464,7 @@ def _run_agent(
                 agent_id=getattr(agent_cls, "agent_id", agent_name),
                 interactive=confirm_callback is not None,
                 confirm_callback=confirm_callback,
+                confirm_tools=getattr(config.security, "confirm_tools", None),
             )
             skill_manager = SkillManager(
                 bus,
@@ -545,6 +546,7 @@ def _run_agent(
         capability_policy=capability_policy,
         rate_limiter=rate_limiter,
         agent_id=agent_name,
+        confirm_tools=getattr(config.security, "confirm_tools", None),
     )
     # Hold MCP transports alive for the agent's lifetime — without this
     # reference they'd be garbage-collected when this function returns

@@ -563,6 +563,9 @@ class Jarvis:
             capability_policy=self._capability_policy,
             rate_limiter=self._rate_limiter,
             agent_id=agent_name,
+            confirm_tools=getattr(
+                self._config.security, "confirm_tools", None
+            ),
         )
         ctx = AgentContext()
 

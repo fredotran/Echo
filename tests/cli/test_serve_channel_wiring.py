@@ -116,6 +116,36 @@ class TestWireChannelWithAgent:
 
         assert system.session_store is existing_store
 
+    def test_channel_confirm_callback_reaches_ask(self, tmp_path):
+        """A channel exposing confirm_callback (voice yes/no) must have it
+        forwarded to system.ask so gated tools can prompt the user."""
+        system = _make_system(agent_name="orchestrator", tmp_path=tmp_path)
+        system.ask = MagicMock(return_value={"content": "ok"})
+
+        confirm_cb = lambda _prompt: True  # noqa: E731
+        mock_channel = MagicMock()
+        mock_channel.confirm_callback = confirm_cb
+        mock_channel.sentence_callback = None
+        system.wire_channel(mock_channel)
+
+        handler = mock_channel.on_message.call_args[0][0]
+        handler(_make_channel_message())
+
+        assert system.ask.call_args.kwargs["confirm_callback"] is confirm_cb
+
+    def test_channel_without_confirm_callback_passes_none(self, tmp_path):
+        system = _make_system(agent_name="orchestrator", tmp_path=tmp_path)
+        system.ask = MagicMock(return_value={"content": "ok"})
+
+        # Channel exposes on_message/send but no confirm_callback attribute.
+        mock_channel = MagicMock(spec=["on_message", "send"])
+        system.wire_channel(mock_channel)
+
+        handler = mock_channel.on_message.call_args[0][0]
+        handler(_make_channel_message())
+
+        assert system.ask.call_args.kwargs["confirm_callback"] is None
+
 
 class TestWireChannelWithEngine:
     """wire_channel falls back to engine when no agent is set."""

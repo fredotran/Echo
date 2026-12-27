@@ -16,7 +16,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.types import ToolCall, ToolResult
@@ -197,6 +197,7 @@ class ToolExecutor:
         *,
         interactive: bool = False,
         confirm_callback: Optional[Callable[[str], bool]] = None,
+        confirm_tools: Optional[Iterable[str]] = None,
         default_timeout: float = 30.0,
         capability_policy: Optional[Any] = None,
         agent_id: str = "",
@@ -207,6 +208,11 @@ class ToolExecutor:
         self._bus = bus
         self._interactive = interactive
         self._confirm_callback = confirm_callback
+        self._confirm_tools = frozenset(
+            str(name).strip()
+            for name in (confirm_tools or ())
+            if str(name).strip()
+        )
         self._default_timeout = default_timeout
         self._capability_policy = capability_policy
         self._agent_id = agent_id
@@ -397,8 +403,13 @@ class ToolExecutor:
         if isinstance(params, dict):
             params.pop("_taint", None)
 
-        # Confirmation check for sensitive tools
-        if tool.spec.requires_confirmation:
+        # Confirmation check for sensitive tools — the hard-coded
+        # ToolSpec.requires_confirmation set plus any operator-listed names
+        # from [security] confirm_tools.
+        if (
+            tool.spec.requires_confirmation
+            or tool_call.name in self._confirm_tools
+        ):
             if not self._interactive or self._confirm_callback is None:
                 return ToolResult(
                     tool_name=tool_call.name,

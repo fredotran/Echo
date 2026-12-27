@@ -685,6 +685,11 @@ class AgentExecutor:
             capability_policy=getattr(self._system, "capability_policy", None),
             rate_limiter=getattr(self._system, "rate_limiter", None),
             agent_id=agent["id"],
+            confirm_tools=getattr(
+                getattr(getattr(self._system, "config", None), "security", None),
+                "confirm_tools",
+                None,
+            ),
         )
 
         logger.info(

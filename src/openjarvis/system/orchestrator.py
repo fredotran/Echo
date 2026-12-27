@@ -90,6 +90,7 @@ class QueryOrchestrator:
         operator_id: Optional[str] = None,
         prior_messages: Optional[List[Message]] = None,
         on_sentence: Optional[Any] = None,
+        confirm_callback: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Execute a query through the system and return a result dict.
 
@@ -154,6 +155,7 @@ class QueryOrchestrator:
                 prior_messages=prior_messages,
                 model=turn_model,
                 on_sentence=on_sentence,
+                confirm_callback=confirm_callback,
             )
 
         if on_sentence is not None:
@@ -224,6 +226,7 @@ class QueryOrchestrator:
         prior_messages=None,
         model=None,
         on_sentence=None,
+        confirm_callback=None,
     ) -> Dict[str, Any]:
         """Run through an agent."""
         from openjarvis.agents._stubs import AgentContext
@@ -276,6 +279,9 @@ class QueryOrchestrator:
                 capability_policy=s.capability_policy,
                 rate_limiter=getattr(s, "rate_limiter", None),
                 agent_id=agent_name,
+                confirm_tools=getattr(
+                    s.config.security, "confirm_tools", None
+                ),
             )
         )
         if system_prompt is None:
@@ -335,11 +341,16 @@ class QueryOrchestrator:
 
         # Channel/voice turns have no TTY to answer ToolSpec.requires_confirmation
         # prompts, so tools like shell_exec and git_commit hard-fail without a
-        # callback. When the operator disables confirmation enforcement, approve
-        # automatically — the same policy the managed-agent HTTP routes use.
-        # The default (enforce_tool_confirmation = true) keeps fail-closed.
-        if not getattr(s.config.security, "enforce_tool_confirmation", True):
-            params = inspect.signature(agent_cls.__init__).parameters
+        # callback. A real callback supplied by the channel (voice yes/no)
+        # always wins — the operator hears the question aloud even when
+        # enforce_tool_confirmation is false. Without one, disabling
+        # enforcement auto-approves (the same policy the managed-agent HTTP
+        # routes use); the default (true) keeps fail-closed.
+        params = inspect.signature(agent_cls.__init__).parameters
+        if confirm_callback is not None and "confirm_callback" in params:
+            agent_kwargs["interactive"] = True
+            agent_kwargs["confirm_callback"] = confirm_callback
+        elif not getattr(s.config.security, "enforce_tool_confirmation", True):
             if "confirm_callback" in params:
                 agent_kwargs["interactive"] = True
                 agent_kwargs["confirm_callback"] = lambda _prompt: True
@@ -360,6 +371,7 @@ class QueryOrchestrator:
             capability_policy=s.capability_policy,
             rate_limiter=getattr(s, "rate_limiter", None),
             agent_id=agent_name,
+            confirm_tools=getattr(s.config.security, "confirm_tools", None),
         )
 
         telemetry_events: List[Dict[str, Any]] = []

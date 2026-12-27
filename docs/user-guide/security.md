@@ -456,6 +456,7 @@ secret_scanner = true
 pii_scanner = true
 audit_log_path = "~/.openjarvis/audit.db"
 enforce_tool_confirmation = true
+confirm_tools = []          # extra tool names gated like requires_confirmation
 ```
 
 ### Configuration Reference
@@ -469,7 +470,8 @@ enforce_tool_confirmation = true
 | `secret_scanner` | `bool` | `true` | Run `SecretScanner` on all text |
 | `pii_scanner` | `bool` | `true` | Run `PIIScanner` on all text |
 | `audit_log_path` | `str` | `~/.openjarvis/audit.db` | Path to the SQLite audit log |
-| `enforce_tool_confirmation` | `bool` | `true` | Accepted by the loader but **not currently enforced**. See [System Access](system-access.md#confirmation-behaviour) for when prompts actually happen |
+| `enforce_tool_confirmation` | `bool` | `true` | Fallback when no confirmation callback exists: `false` auto-approves gated tools, `true` fails closed. A real callback (TTY prompt, spoken voice yes/no) always wins — see [System Access](system-access.md#confirmation-behaviour) |
+| `confirm_tools` | `list[str]` | `[]` | Tool names treated as `requires_confirmation` even when their `ToolSpec` says otherwise. Gated tools fail closed on paths with no callback, and managed-agent ticks stop auto-approving while this list is non-empty |
 
 !!! tip "Start with warn, tighten later"
     `mode = "warn"` is a good starting point. It lets you observe what patterns are being triggered without disrupting normal usage. Switch to `"redact"` once you are satisfied that the scanner isn't producing too many false positives for your workload.

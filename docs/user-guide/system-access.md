@@ -100,7 +100,8 @@ What that translates to depends entirely on how you launched the agent:
 | Entry point | Behaviour |
 |-------------|-----------|
 | `jarvis chat` | Prompts before each call. |
-| `jarvis ask` | Auto-approves. |
+| `jarvis ask` | Prompts on a TTY; auto-approves with `--yes`; refuses when there is no terminal. |
+| Voice channel (`jarvis serve` + hydro/voice turns) | **Prompts aloud.** The channel supplies a spoken yes/no callback, which always wins over `enforce_tool_confirmation = false`. |
 | `jarvis agent ask` | Auto-approves. Pass `--no-yes` if you want prompts. |
 | HTTP server and desktop main chat (`/v1/chat/completions`) | Refuses. `jarvis serve` builds the agent without a confirmation callback, so these tools fail closed. |
 | Managed-agent Run Now | Refuses. The tick executor has no confirmation callback. |
@@ -116,10 +117,21 @@ managed-agent Run Now, a non-streaming immediate message, and scheduled ticks.
 Those paths do not prompt; they refuse the tool. Streaming managed-agent chat
 auto-approves instead.
 
-!!! note "`enforce_tool_confirmation` doesn't do anything"
-    The config loader accepts `security.enforce_tool_confirmation`, but nothing
-    on the tool execution path reads it. Setting it won't change confirmation
-    behaviour anywhere. Use the table above instead.
+!!! note "`enforce_tool_confirmation` sets the fallback, not the prompt"
+    The flag **is** read on the tool-execution path. When it is `false` and no
+    real confirmation callback exists, gated tools auto-approve instead of
+    failing closed — that is the fallback `jarvis ask --yes` and managed-agent
+    ticks rely on. A real callback always wins: the voice channel asks aloud
+    even when enforcement is disabled, and `jarvis chat`/`jarvis ask` on a TTY
+    prompt regardless. Setting it back to `true` restores fail-closed on every
+    path that lacks a callback.
+
+`[security] confirm_tools` widens the gated set: any tool named there is
+treated as `requires_confirmation` even when its `ToolSpec` says otherwise —
+useful for `file_write`, `web_search`, `http_request` or `managed_agent` on
+channels that can answer prompts. On paths with no callback those tools fail
+closed, and managed-agent ticks stop auto-approving while `confirm_tools` is
+non-empty (a background tick cannot ask the question aloud).
 
 ---
 

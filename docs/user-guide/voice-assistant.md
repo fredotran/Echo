@@ -224,10 +224,12 @@ roster:
 
 Example voice requests: *"ask Sherlock to research X"*, *"what is Wolf's
 status"*, *"have Morning run the briefing"*. Managed ticks reuse the
-system's engine, model, security policy and tool resolution; when
-`security.enforce_tool_confirmation = false` they auto-approve
-confirmation-gated tools (`shell_exec`, `git_commit`, …), matching the
-voice path — see [Security](#security).
+system's engine, model, security policy and tool resolution; they
+auto-approve confirmation-gated tools (`shell_exec`, `git_commit`, …) only
+when `security.enforce_tool_confirmation = false` **and**
+`security.confirm_tools` is empty — otherwise gated tools fail closed,
+because a background tick cannot ask the question aloud. See
+[Security](#security).
 
 ## Security
 
@@ -241,12 +243,14 @@ memory tools) is the safe default for a first deployment.
 !!! warning "Echo deployment note"
     The shipped Echo configuration takes the opposite trade-off on purpose:
     `channel.default_agent = "orchestrator"` with a broad `[tools] enabled`
-    whitelist and `security.enforce_tool_confirmation = false`, so Hydro can
-    actually *act* hands-free — including delegating to managed agents whose
-    ticks inherit the same auto-approval. Anyone within earshot can
-    therefore trigger real actions on the machine. Set
-    `enforce_tool_confirmation = true` (or trim `[tools] enabled`) to return
-    to the fail-closed behavior.
+    whitelist. The voice channel now asks for spoken confirmation before any
+    gated tool runs — tools marked `requires_confirmation`
+    (`shell_exec`, `git_commit`, `agent_kill`) plus anything listed in
+    `[security] confirm_tools`. Answer *yes* to approve, anything else (or
+    silence past the timeout) refuses. To widen the gated set, add tool names
+    to `confirm_tools`; to remove the prompts entirely, trim `[tools]
+    enabled` instead — `enforce_tool_confirmation = false` no longer
+    auto-approves on voice because the channel supplies a real callback.
 
 ## Troubleshooting
 

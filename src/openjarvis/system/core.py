@@ -148,6 +148,7 @@ class JarvisSystem:
         operator_id: Optional[str] = None,
         prior_messages: Optional[List[Message]] = None,
         on_sentence: Optional[Any] = None,
+        confirm_callback: Optional[Any] = None,
     ) -> Dict[str, Any]:
         return self._get_orchestrator().ask(
             query,
@@ -160,6 +161,7 @@ class JarvisSystem:
             operator_id=operator_id,
             prior_messages=prior_messages,
             on_sentence=on_sentence,
+            confirm_callback=confirm_callback,
         )
 
     def _detect_agent_intent(self, query: str) -> Optional[str]:
@@ -181,6 +183,7 @@ class JarvisSystem:
         operator_id=None,
         prior_messages=None,
         on_sentence=None,
+        confirm_callback=None,
     ) -> Dict[str, Any]:
         return self._get_orchestrator()._run_agent(
             query,
@@ -193,6 +196,7 @@ class JarvisSystem:
             operator_id=operator_id,
             prior_messages=prior_messages,
             on_sentence=on_sentence,
+            confirm_callback=confirm_callback,
         )
 
     def wire_channel(self, channel_bridge: Any) -> None:
@@ -242,6 +246,10 @@ class JarvisSystem:
             # channel speaks each sentence as the LLM streams it); other
             # channels simply lack the attribute and get blocking replies.
             sentence_cb = getattr(channel_bridge, "sentence_callback", None)
+            # Channels that can answer aloud/inline (voice yes/no, chat TTY)
+            # expose a confirmation callback; gated tools then ask the user
+            # instead of auto-approving or failing closed.
+            confirm_cb = getattr(channel_bridge, "confirm_callback", None)
 
             reply = ""
             streamed_audio = False
@@ -253,6 +261,7 @@ class JarvisSystem:
                         agent=_system.agent_name,
                         prior_messages=prior_msgs,
                         on_sentence=sentence_cb,
+                        confirm_callback=confirm_cb,
                     )
                     reply = result.get("content", "")
                     streamed_audio = bool(result.get("_streamed_audio"))
@@ -262,6 +271,7 @@ class JarvisSystem:
                         context=False,
                         prior_messages=prior_msgs,
                         on_sentence=sentence_cb,
+                        confirm_callback=confirm_cb,
                     )
                     reply = result.get("content", "")
                     streamed_audio = bool(result.get("_streamed_audio"))

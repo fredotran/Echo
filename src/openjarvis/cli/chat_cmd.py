@@ -326,6 +326,9 @@ def chat(
                     capability_policy=security.capability_policy,
                     rate_limiter=security.rate_limiter,
                     agent_id=agent_key,
+                    confirm_tools=getattr(
+                        config.security, "confirm_tools", None
+                    ),
                 )
                 if agent is not None and engine_kwargs:
                     # Agents like NativeReActAgent do not accept engine_options
