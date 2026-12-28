@@ -1,20 +1,21 @@
 # Voice Assistant (Hydro)
 
 OpenJarvis can run as an always-on, hands-free voice assistant through the
-`voice` channel: the microphone listens continuously for a wake word, the
-utterance that follows is transcribed locally, the configured agent answers
-with the usual session/memory context, and the reply is spoken through the
-local TTS backend. The default assistant name is **Hydro**.
+`voice` channel: the microphone listens for a wake word — or, once
+`always_listening` activates the session, for any sustained speech — the
+utterance is transcribed locally, the configured agent answers with the
+usual session/memory context, and the reply is spoken through the local
+TTS backend. The default assistant name is **Hydro**.
 
 ```text
 microphone (16 kHz)
-  → wake word detection (livekit-wakeword, local ONNX)
+  → wake word detection (livekit-wakeword, local ONNX), once per session
   → utterance capture until silence
-  → Faster-Whisper transcription (local)
+  → sherpa-onnx Parakeet / Faster-Whisper transcription (local)
   → JarvisSystem / agent / sessions / memory
   → LLM reply streamed sentence by sentence
   → sentence-split, markup-free speech
-  → Pocket TTS / Kokoro synthesis (local)
+  → Pocket TTS synthesis (local; Kokoro optional)
   → speaker
 ```
 
@@ -25,15 +26,18 @@ buffer and are discarded as soon as they are processed.
 
 ```bash
 uv sync --extra speech --extra voice   # or: pip install 'openjarvis[speech,voice]'
-sudo apt install libportaudio2 espeak-ng
+sudo apt install libportaudio2         # espeak-ng only if you use the kokoro backend
 ```
 
-- `speech` provides Faster-Whisper STT and microphone input.
-- `voice` provides Pocket TTS and Kokoro TTS, audio playback, and
-  `livekit-wakeword` for wake word inference.
+- `speech` provides microphone input and both local STT backends —
+  Faster-Whisper and sherpa-onnx (Parakeet TDT, CPU-only).
+- `voice` provides Pocket TTS, audio playback, and `livekit-wakeword` for
+  wake word inference. Kokoro remains an optional backend but is no longer
+  installed by the extras.
 - `libportaudio2` is the system library sounddevice needs for microphone and
   playback.
-- `espeak-ng` is used by Kokoro for out-of-dictionary pronunciation.
+- `espeak-ng` is only needed by the optional Kokoro backend, for
+  out-of-dictionary pronunciation.
 
 ## Training the wake word model
 
@@ -128,17 +132,22 @@ llm_warm = true             # preload the chat LLM while idle, keep it resident
 llm_keep_alive = "30m"      # Ollama unload delay; "-1" = never unload
 
 [speech]
-backend = "faster-whisper"
-model = "small"
+backend = "sherpa-onnx"     # or "faster-whisper"
+model = "parakeet-tdt-0.6b-v3"  # sherpa-onnx: model dir under
+                               # ~/.openjarvis/models/ — required, the config
+                               # default "base" is a Whisper size;
+                               # faster-whisper: "small", "large-v3-turbo", …
 tts_backend = "pocket_tts"
 voice_speed = 1.0           # pocket_tts time-stretches via WSOLA when != 1.0
 beam_size = 5               # whisper decode width; 1 = greedy, ~2-3x faster
+                            # (ignored by sherpa-onnx)
 hotwords = ""               # comma-separated terms biased in transcription
                             # (e.g. "Hydro, Ollama, ROS") — faster-whisper only
 ```
 
-Then pick **one** language variant — the voice and the Whisper language must
-match each other, everything else in the file is identical:
+Then pick **one** language variant — with faster-whisper the voice and the
+Whisper language must match each other (sherpa-onnx auto-detects instead);
+everything else in the file is identical:
 
 ```toml
 # ── French version ─────────────────────────────────────────────
@@ -156,10 +165,25 @@ Both are Pocket TTS catalog voices; the catalog also has `alba`, `anna`,
 `charles`, `eve`, `marius`… (English) and one voice per other language
 (`giovanni`, `lola`, `juergen`, `rafael`).
 
+## Choosing the STT backend
+
+Two local backends are available; `backend` selects one:
+
+- **`sherpa-onnx`** — NVIDIA Parakeet TDT 0.6B v3 int8 on CPU via ONNX
+  Runtime: zero VRAM, roughly 0.3 s for 5 s of audio, and automatic
+  language detection across 25 languages (the `language` hint is ignored).
+  `model` names a directory under `~/.openjarvis/models/` — download
+  `csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` from Hugging Face
+  into it. `beam_size` and `hotwords` are Whisper-only and are ignored.
+- **`faster-whisper`** — the original backend; `model` takes a Whisper size
+  (`small`, `large-v3-turbo`, …). Honors `language`, `beam_size` and
+  `hotwords`, and uses a CUDA GPU when available (falls back to CPU int8 on
+  CUDA OOM).
+
 ## Choosing the TTS backend
 
 Two local backends are available; `tts_backend` selects one and the other
-remains the automatic fallback:
+remains the automatic fallback when installed:
 
 - **`pocket_tts`** (recommended) — Kyutai's Pocket TTS, streaming synthesis on
   CPU: playback starts ~100 ms into generation instead of after the full
@@ -172,7 +196,8 @@ remains the automatic fallback:
   but the first audio of each sentence arrives only after the full stretch,
   so the speech pipeline prefetches the next sentence during playback to
   keep boundaries smooth.
-- **`kokoro`** — the original default; `ff_siwis` is its French voice,
+- **`kokoro`** — the original default, no longer installed by the `voice`
+  extra (`pip install kokoro` to use it). `ff_siwis` is its French voice,
   `bm_george` a British male one. It needs `espeak-ng` for out-of-dictionary
   words, and honors `voice_speed`.
 
@@ -182,7 +207,7 @@ Foreground, dedicated command:
 
 ```bash
 jarvis hydro --check   # diagnose wake word / STT / TTS / microphone
-jarvis hydro           # run the assistant (Ctrl+C to stop)
+jarvis hydro           # run the assistant — "hydro out" (if configured) or Ctrl+C to stop
 ```
 
 Or embedded in the server with the other channels, when

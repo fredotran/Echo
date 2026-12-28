@@ -24,8 +24,8 @@ same `[digest]` wiring as `jarvis digest`; `MorningDigestAgent` filters
 kwargs to its parent's strict signature so executor tool wiring is no longer
 dropped by the bare-constructor fallback. Setting
 `security.enforce_tool_confirmation = false` auto-approves
-confirmation-gated tools (`shell_exec`, `git_commit`, …) on voice turns and
-delegated ticks.
+confirmation-gated tools (`shell_exec`, `git_commit`, …) on turns without a
+confirmation callback and on delegated ticks.
 
 **Hydro speaks replies sentence by sentence as they stream.** Voice turns no
 longer wait for the full generation before the first TTS chunk: the engine
@@ -141,6 +141,71 @@ stack with `mss`/`Pillow` fallbacks on other platforms. Adds the
 `JARVIS_NUM_CTX` environment variable to tune the Ollama context window
 (default `16384`).
 
+**sherpa-onnx speech-to-text backend.** `backend = "sherpa-onnx"` runs
+NVIDIA Parakeet TDT 0.6B v3 int8 fully on CPU through ONNX Runtime — zero
+VRAM, roughly 0.3 s for 5 s of audio — with automatic language detection
+across its 25 languages (the `language` hint is ignored). `model` names a
+directory under `~/.openjarvis/models/`; the default
+`parakeet-tdt-0.6b-v3` comes from
+`csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` on Hugging Face.
+Faster-Whisper remains available as `backend = "faster-whisper"`; `beam_size`
+and `hotwords` are Whisper-only knobs.
+
+**Pocket TTS tuning surface, and Kokoro leaves the extras.** The `speech.tts_*`
+knobs now expose the Pocket TTS generation parameters (temperature, decode
+steps, quantize, EOS threshold, noise clamp, frames-after-EOS),
+`tts_chunk_tokens` caps upstream segment size for smoother prosody, and
+`voice_speed != 1.0` time-stretches through WSOLA with a fade-out tail —
+playback is primed against the model's start pop. Kokoro is no longer
+installed by the `voice` extra (`uv.lock` shed ~645 locked lines), so
+Pocket TTS is the practical local default; `kokoro` stays an optional
+backend via `pip install kokoro`.
+
+**Hydro's voice pipeline is now producer/consumer.** One thread synthesizes
+reply sentences ahead into a step queue while a single playback worker drains
+them over one persistent audio stream, so lookahead hides TTS generation
+latency at phrase boundaries — the stutter between sentences is gone. A
+barge-in discards queued synthesis in microseconds. Anti-self-hearing gates
+anchor to real playback ends (including the "Yes, sir?" ack tail and tool
+confirmations), and `post_playback_gate_seconds` makes the post-playback
+mute window configurable.
+
+**Barge-in by phrase, not just by name.** `barge_in_phrase` accepts a string
+or a TOML array of trigger phrases (`["ok stop", "wait a minute"]`); each is
+matched as whole words on burst-gated STT checks of the playback window —
+the listener transcribes only when your voice stands out from the speaker
+bleed, drops to a slow safety-net cadence on pure TTS audio, and logs every
+transcript at debug level for trigger tuning. `barge_in_ack_semitones`
+pitch-shifts the spoken acknowledgement (negative = deeper).
+
+**Startup greeting and always-listening idle.** `startup_greeting` (default
+`true`) makes Hydro say "Hello Sir." plus a randomly chosen offer of help
+when the channel connects — barge-in capable, no follow-up window. With
+`always_listening`, the wake word only activates the session: the first
+detection flips idle into speech detection, and every return to idle
+listens for ~0.4 s of sustained speech (threshold tunable via
+`idle_speech_threshold`) instead of the wake word — "hydro" is needed once
+per `connect()`.
+
+**Voice exit command.** `exit_phrase` (e.g. `"hydro out"`, string or array)
+is matched on the raw transcript before the wake word is stripped, so the
+phrase can contain the assistant's name. On a match Hydro speaks a farewell
+— a random built-in pool by default, or `exit_reply` (string, array, or
+`[]` for silence) — then sets `exit_requested` and `jarvis hydro` shuts
+down cleanly. An optional `on_exit` callback covers embedded uses.
+
+**Gated tools ask aloud on the voice channel.** Confirmation-gated tools
+(`requires_confirmation` or `[security] confirm_tools`) now prompt yes/no
+aloud on voice turns instead of failing closed — the channel's real
+callback wins even when `security.enforce_tool_confirmation = false`, which
+still auto-approves on callback-less turns. On managed-agent ticks,
+natively gated tools auto-approve while `confirm_tools` entries keep
+failing closed.
+
+**`api_key` in per-engine config sections.** `[engine.<name>]` sections
+(e.g. `[engine.vllm]`) now accept `api_key`, so keyed local servers work
+without exporting environment variables.
+
 ### Fixed
 
 **Apple Silicon energy was never measured, only modelled.**
@@ -195,6 +260,12 @@ paths, and the backend accepts `db_path` for interface consistency.
 **`make test` broke under ROS environments.** The target now neutralizes
 `PYTHONPATH` pollution from ROS installations so the suite runs the same on
 robotics workstations.
+
+**Three smaller engine fixes.** Faster-Whisper degrades to CPU int8 on
+CUDA OOM instead of failing the turn outright; explicit DuckDuckGo scraping
+now falls back through the keyed engines when scraping fails; and an
+unavailable upgrade model logs at DEBUG rather than warning on
+single-engine setups where no fallback exists.
 
 ### Security
 

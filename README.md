@@ -1,17 +1,24 @@
 # Projet Echo — Hydro Voice Assistant
 
-OpenJarvis plus a fully local, hands-free voice assistant. Say **"Hydro"**
-and it listens, thinks, and answers out loud — and because voice turns run
-through the tool-calling orchestrator agent, Hydro can also *act*: run shell
-commands, read and write files, search the web, query the knowledge base, and
-delegate whole tasks to managed agents.
+OpenJarvis plus a fully local, hands-free voice assistant. Hydro greets you
+when it starts, listens for **"Hydro"** once, then stays in conversation —
+say **"hydro out"** when you're done and it says a farewell and exits.
+Because voice turns run through the tool-calling orchestrator agent, Hydro
+can also *act*: run shell commands, read and write files, search the web,
+query the knowledge base, and delegate whole tasks to managed agents.
 
-- **Wake word** — `Hydro`, detected locally with livekit-wakeword (ONNX), with
-  barge-in, a follow-up window, and VAD filtering.
-- **Ears** — faster-whisper `large-v3-turbo` streaming transcription.
-- **Voice** — Kokoro TTS (`bm_george`) or Kyutai Pocket TTS, with per-sentence
-  streaming playback: sentences reach the synthesizer as the model generates
-  them, so the first spoken words arrive with the first sentence.
+- **Wake word** — `Hydro`, detected locally with livekit-wakeword (ONNX).
+  With `always_listening` the name is only needed once per session: after
+  the first detection, any sustained speech opens a turn. Barge-in trigger
+  phrases (`barge_in_phrase = ["ok stop", "wait a minute"]`) cut a reply
+  short, answered by a spoken "Yes, sir?" acknowledgement.
+- **Exit command** — `exit_phrase = "hydro out"` ends the session: a random
+  farewell is spoken (`exit_reply` overrides) and `jarvis hydro` shuts down.
+- **Ears** — sherpa-onnx Parakeet TDT transcription on CPU (Faster-Whisper
+  remains an alternative backend).
+- **Voice** — Kyutai Pocket TTS on CPU with per-sentence streaming playback
+  and a lookahead pipeline: the next sentence is already being synthesized
+  while the current one plays, so phrase boundaries no longer stall.
 - **Hands** — 39 whitelisted tools: shell, git, files, web search, memory,
   knowledge, PDF, databases, skills — plus a `managed_agent` tool that lets
   Hydro delegate to persistent agents (**Sherlock** research, **Wolf** monitor,
@@ -33,7 +40,7 @@ delegate whole tasks to managed agents.
   pay model-load time.
 
 ```bash
-jarvis hydro            # start the assistant (Ctrl+C to stop)
+jarvis hydro            # start the assistant — say "hydro out" or Ctrl+C to stop
 jarvis hydro --check    # verify mic / wake word / STT / TTS health
 ```
 

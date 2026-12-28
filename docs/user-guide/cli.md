@@ -467,7 +467,7 @@ loop: wake word → local transcription → agent → spoken reply. See
 [Voice Assistant](voice-assistant.md) and [Projet Echo](../echo/index.md).
 
 ```bash
-jarvis hydro                  # start the assistant (Ctrl+C to stop)
+jarvis hydro                  # start the assistant — "hydro out" (if configured) or Ctrl+C to stop
 jarvis hydro --check          # verify wake word / STT / TTS / microphone
 jarvis hydro --agent simple   # override the voice-turn agent
 ```

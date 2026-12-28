@@ -16,19 +16,19 @@ model and text-to-speech are all local. No audio ever leaves the machine.
 
 ```text
 microphone (16 kHz)
-  → wake word "Hydro" (livekit-wakeword, local ONNX)
+  → wake word "Hydro" (livekit-wakeword, local ONNX) — once per session
   → utterance capture until silence (+ preroll, VAD)
-  → Faster-Whisper transcription (local)
+  → Parakeet TDT transcription, sherpa-onnx (local, CPU)
   → JarvisSystem / orchestrator agent / tools / memory
   → LLM reply streamed sentence by sentence
-  → Pocket TTS / Kokoro synthesis (local)
-  → speaker   (barge-in: say "Hydro" to interrupt)
+  → Pocket TTS synthesis (local, lookahead pipeline)
+  → speaker   (barge-in phrases cut playback; "hydro out" exits)
 ```
 
 ## Quickstart
 
 ```bash
-jarvis hydro            # start the assistant (Ctrl+C to stop)
+jarvis hydro            # start the assistant — say "hydro" once, "hydro out" to quit
 jarvis hydro --check    # verify mic / wake word / STT / TTS health
 ```
 
@@ -47,8 +47,14 @@ and tuning details live in the
   "Hydro, what's in ~/Downloads" or "run the tests" actually executes.
 - **Delegate to managed agents** — the `managed_agent` tool lets Hydro hand a
   task to a persistent agent in `agents.db` and report back its findings.
-- **Interrupt naturally** — barge-in, a follow-up window after each reply,
-  and a spoken acknowledgement before your next command.
+- **Greet, then just talk** — `startup_greeting` has Hydro say hello plus a
+  random offer of help when the channel comes up, and `always_listening`
+  means the wake word is only needed once per session: after the first
+  detection, any sustained speech opens a turn.
+- **Interrupt naturally** — barge-in trigger phrases (`barge_in_phrase`,
+  e.g. `["ok stop", "wait a minute"]`) cut a reply short, a spoken
+  acknowledgement opens the follow-up window, and `exit_phrase` ("hydro
+  out") ends the session with a random farewell.
 
 ## Managed agents
 
