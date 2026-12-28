@@ -266,20 +266,25 @@ def speakable_text(text: str) -> str:
 
 
 class _PcmOutput:
-    """One PortAudio output stream shared by a whole spoken reply.
+    """One PortAudio output stream shared by the whole voice session.
 
     Opening and closing an ``sd.OutputStream`` per sentence makes the
     driver emit a start/stop transient at every boundary — heard as a
-    stutter right after each phrase or pause. Reusing a single stream
-    across sentence chunks (and across LLM-streamed sentences) removes
-    those transitions; inter-sentence pauses are written as silence so
-    the stream never starves.
+    stutter right after each phrase or pause — and every reopen pays a
+    fresh device negotiation. The stream is therefore kept for the
+    session: ``stop()`` pauses it between replies (the buffered tail
+    still drains), ``abort()`` discards the buffer on barge-in, and the
+    next ``write`` restarts it in ~0 ms. Inter-sentence pauses are
+    written as silence so the stream never starves mid-reply.
     """
 
     def __init__(self, device: Any = None) -> None:
         self._device = device
         self._stream: Any = None
         self._sample_rate = 0
+        # True while the stream object is kept but PortAudio-stopped —
+        # set by stop()/abort(), cleared by the next _ensure restart.
+        self._stopped = False
         # The speech worker writes from its own thread while send()/
         # disconnect() may close or abort the stream concurrently.
         self._lock = threading.RLock()
@@ -290,14 +295,26 @@ class _PcmOutput:
 
         with self._lock:
             if self._stream is None:
-                self._stream = sd.OutputStream(
-                    samplerate=sample_rate,
-                    channels=1,
-                    dtype="float32",
-                    device=self._device,
-                )
+                try:
+                    self._stream = sd.OutputStream(
+                        samplerate=sample_rate,
+                        channels=1,
+                        dtype="float32",
+                        device=self._device,
+                        latency="low",
+                    )
+                except Exception:
+                    # A few host APIs/devices reject the low-latency hint —
+                    # fall back to the driver's default buffer sizing.
+                    self._stream = sd.OutputStream(
+                        samplerate=sample_rate,
+                        channels=1,
+                        dtype="float32",
+                        device=self._device,
+                    )
                 self._stream.start()
                 self._sample_rate = sample_rate
+                self._stopped = False
                 # Prime the fresh stream with ~50 ms of silence: opening a
                 # new PortAudio stream can emit a start pop on some drivers
                 # (codec unmute / buffer prime) right as the first real
@@ -306,6 +323,13 @@ class _PcmOutput:
             elif sample_rate != self._sample_rate:
                 self._close_locked()
                 return self._ensure(sample_rate)
+            elif self._stopped:
+                try:
+                    self._stream.start()
+                except Exception:
+                    self._close_locked()
+                    return self._ensure(sample_rate)
+                self._stopped = False
             return self._stream
 
     def write(
@@ -337,15 +361,18 @@ class _PcmOutput:
 
         With a live stream this writes silence frames in ~50 ms slices so
         PortAudio never underruns, while the abort flag is still checked
-        every slice for a responsive barge-in. With no stream open it
-        degrades to a plain abort-aware wait (same as dead air).
+        every slice for a responsive barge-in. With no stream open — or a
+        stopped one between replies — it degrades to a plain abort-aware
+        wait (same as dead air) instead of restarting the stream just to
+        play silence.
         """
         if seconds <= 0:
             return
         with self._lock:
             stream = self._stream
             rate = self._sample_rate
-        if stream is None:
+            stopped = self._stopped
+        if stream is None or stopped:
             if abort_event is not None:
                 abort_event.wait(seconds)
             return
@@ -362,17 +389,49 @@ class _PcmOutput:
             )
             remaining -= span
 
-    def abort(self) -> None:
-        """Discard buffered audio and release the stream (barge-in)."""
+    def stop(self) -> None:
+        """Pause playback but keep the stream negotiated.
+
+        ``Pa_StopStream`` drains the buffered tail before returning, so
+        the end of a reply still plays out; the next ``write`` restarts
+        the stream in ~0 ms instead of paying a fresh PortAudio open plus
+        priming silence on every turn.
+        """
         with self._lock:
-            stream, self._stream = self._stream, None
-            self._sample_rate = 0
-            if stream is not None:
+            stream = self._stream
+            if stream is not None and not self._stopped:
+                try:
+                    stream.stop()
+                    self._stopped = True
+                except Exception:
+                    pass
+
+    def abort(self) -> None:
+        """Discard buffered audio at once but keep the stream (barge-in).
+
+        ``Pa_AbortStream`` drops pending buffers immediately — the cut is
+        instant — and leaves the stream stopped; the next ``write`` pays
+        only a ``start()`` instead of a full reopen + prime.
+        """
+        with self._lock:
+            stream = self._stream
+            if stream is None:
+                return
+            try:
+                stream.abort()
+            except Exception:
+                # Couldn't abort cleanly — release the stream entirely so
+                # the next write reopens it from scratch.
+                self._stream = None
+                self._sample_rate = 0
+                self._stopped = False
                 for call in (stream.abort, stream.close):
                     try:
                         call()
                     except Exception:
                         pass
+                return
+            self._stopped = True
 
     def close(self) -> None:
         """Stop and release the stream after the buffered tail plays out."""
@@ -382,6 +441,7 @@ class _PcmOutput:
     def _close_locked(self) -> None:
         stream, self._stream = self._stream, None
         self._sample_rate = 0
+        self._stopped = False
         if stream is not None:
             for call in (stream.stop, stream.close):
                 try:
@@ -571,6 +631,10 @@ class VoiceChannel(BaseChannel):
         worker = self._speech_worker
         if worker is not None and worker.is_alive():
             worker.join(timeout=2)
+        # abort() keeps the stream negotiated now — release it for real
+        # once the workers are done (the worker's own finally also closes,
+        # this covers the case where it never ran).
+        self._speech_out.close()
         self._thread = None
         self._status = ChannelStatus.DISCONNECTED
 
@@ -1921,10 +1985,10 @@ class VoiceChannel(BaseChannel):
         )
         self._state = state
         if leaving_speaking:
-            # Reply finished (or was cut): release the shared stream so the
-            # next one starts fresh — reusing it across replies is fine too,
-            # but closing here keeps idle streams from lingering.
-            self._speech_out.close()
+            # Reply finished (or was cut): stop the stream but keep it
+            # negotiated — the next reply restarts it in ~0 ms instead of
+            # paying a fresh PortAudio open + priming silence every turn.
+            self._speech_out.stop()
 
     def _publish_sent(self, channel: str, content: str, conversation_id: str) -> None:
         """Publish a CHANNEL_MESSAGE_SENT event on the bus."""

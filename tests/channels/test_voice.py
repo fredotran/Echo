@@ -581,6 +581,7 @@ class FakeOutputStream:
         self.writes: list = []
         self.closed = False
         self.aborted = False
+        self.stopped = False
         FakeOutputStream.instances.append(self)
 
     def __enter__(self):
@@ -590,10 +591,10 @@ class FakeOutputStream:
         self.close()
 
     def start(self):
-        pass
+        self.stopped = False
 
     def stop(self):
-        pass
+        self.stopped = True
 
     def write(self, pcm):
         self.writes.append(pcm)
@@ -613,9 +614,11 @@ class FakeOutputStream:
 
     def abort(self):
         self.aborted = True
+        self.stopped = True
 
     def close(self):
         self.closed = True
+        self.stopped = True
 
 
 def _install_fake_sounddevice(monkeypatch, played=None):
@@ -660,12 +663,14 @@ def test_speak_uses_streaming_when_backend_supports_it(monkeypatch):
 
     assert stream.writes[0].shape[0] == int(24000 * 0.05)
     assert not stream.writes[0].any()
-    # The shared stream outlives a single _speak call — it is released when
-    # the channel leaves the SPEAKING state (or on disconnect).
-    assert not stream.closed
+    # The shared stream outlives a single _speak call AND state changes —
+    # leaving SPEAKING only stops it; it is released on disconnect.
     assert not stream.closed
     channel._set_state(VoiceState.SPEAKING)
     channel._set_state(VoiceState.LISTENING)
+    assert not stream.closed
+    assert stream.stopped
+    channel._speech_out.close()
     assert stream.closed
 
 
@@ -1424,11 +1429,21 @@ def test_speak_stream_aborts_mid_playback(monkeypatch):
     stream = FakeOutputStream.instances[0]
     assert len(audible_writes) == 1  # playback stopped after the first audio chunk
     assert stream.aborted
-    assert stream.closed
+    # The stream is kept negotiated after a barge-in — the next reply
+    # restarts it instead of paying a fresh open + prime.
+    assert not stream.closed
+    assert stream.stopped
     assert len(FakeOutputStream.instances) == 1  # second sentence never opened
     # The producer may synthesize ahead of the abort — playback is what
     # the flag actually stops.
     assert len(tts.streamed) >= 1
+
+    # A following _speak restarts the same stream object — no reopen.
+    channel._speak_abort.clear()
+    channel._speak("Une autre phrase pour vérifier la reprise audio.")
+    assert len(FakeOutputStream.instances) == 1
+    assert not FakeOutputStream.instances[0].closed
+    assert not FakeOutputStream.instances[0].stopped
 
 
 def test_play_wav_honors_abort_event(monkeypatch):

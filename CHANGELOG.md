@@ -277,6 +277,17 @@ now falls back through the keyed engines when scraping fails; and an
 unavailable upgrade model logs at DEBUG rather than warning on
 single-engine setups where no fallback exists.
 
+**Voice replies no longer reopen the audio stream every turn.** The shared
+PortAudio stream was closed each time the channel left SPEAKING, so every
+reply paid a fresh device negotiation plus the 50 ms priming silence, and
+every barge-in paid it again for the acknowledgement. The stream now stays
+negotiated for the session: leaving SPEAKING only `stop()`s it (the
+buffered tail still drains), barge-in `abort()` discards the buffer but
+keeps the stream, and the next write restarts it in ~0 ms. The stream is
+also opened with `latency="low"` (~9 ms vs ~35 ms reported buffer on
+ALSA/PipeWire, with a fallback for devices that reject the hint), shaving
+the audio-path delay further.
+
 ### Security
 
 **WebSocket API keys no longer appear in request URLs.** Browser clients now
