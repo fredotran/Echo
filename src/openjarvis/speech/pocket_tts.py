@@ -111,7 +111,14 @@ def _wsola_time_stretch(
 
     np.divide(out, np.maximum(wsum, 1e-8), out=out)
     target = int(round(x.size / speed))
-    return out[: min(out.size, target + hop_s)].astype(np.float32)
+    result = out[: min(out.size, target + hop_s)]
+    # Fade the last ~10 ms to zero: the hard truncation (and the wsum→0
+    # normalization at the edges) otherwise lands a click on the final
+    # phoneme — heard as a "cassé" tail at every sentence end.
+    fade = min(int(round(sample_rate * 0.010)), result.size)
+    if fade > 1:
+        result[-fade:] *= np.linspace(1.0, 0.0, fade)
+    return result.astype(np.float32)
 
 
 @TTSRegistry.register("pocket_tts")

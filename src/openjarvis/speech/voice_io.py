@@ -115,6 +115,67 @@ def play_audio_file(path: str | Path) -> None:
         sd.stop()
 
 
+def decode_wav(audio: bytes, sample_rate: int = 24000):
+    """Decode WAV bytes to float32 mono PCM.
+
+    Returns ``(sample_rate, data)``. When the bytes are not a valid WAV file
+    they are treated as raw 16-bit mono PCM at *sample_rate* — the same
+    fallback ``play_wav`` has always used.
+    """
+    try:
+        import numpy as np
+        import soundfile as sf
+    except ImportError:
+        raise RuntimeError(
+            "numpy and soundfile are required for audio playback. "
+            "Install with: pip install 'openjarvis[speech]'"
+        ) from None
+
+    buf = io.BytesIO(audio)
+    try:
+        data, sr = sf.read(buf, dtype="float32")
+    except Exception:
+        # Fall back: treat as raw PCM
+        import struct
+
+        n = len(audio) // 2
+        data = (
+            np.array(struct.unpack(f"{n}h", audio[: n * 2]), dtype="float32") / 32768.0
+        )
+        sr = sample_rate
+
+    data = np.asarray(data, dtype=np.float32)
+    if data.ndim == 2:
+        data = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0]
+    return sr, np.ascontiguousarray(data.reshape(-1))
+
+
+def pitch_shift(samples, semitones: float, sample_rate: int):
+    """Shift float32 mono PCM by *semitones* — negative goes deeper.
+
+    Resampling to ``N / 2**(semitones/12)`` samples moves the pitch by that
+    factor while stretching the duration by its inverse; a WSOLA pass then
+    compresses the audio back to (roughly) its original length without
+    touching pitch, so only the register changes. If WSOLA is unavailable
+    the stretched audio is returned — lower *and* slightly longer.
+    """
+    import numpy as np
+
+    x = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if x.size == 0 or abs(float(semitones)) < 1e-3:
+        return x
+    factor = 2.0 ** (float(semitones) / 12.0)
+    n_out = max(1, int(round(x.size / factor)))
+    positions = np.linspace(0.0, x.size - 1.0, num=n_out)
+    shifted = np.interp(positions, np.arange(x.size), x).astype(np.float32)
+    try:
+        from openjarvis.speech.pocket_tts import _wsola_time_stretch
+
+        return _wsola_time_stretch(shifted, 1.0 / factor, sample_rate)
+    except Exception:
+        return shifted
+
+
 def play_wav(
     audio: bytes,
     sample_rate: int = 24000,
@@ -137,35 +198,19 @@ def play_wav(
     try:
         import numpy as np
         import sounddevice as sd
-        import soundfile as sf
     except ImportError:
         raise RuntimeError(
             "sounddevice, numpy, and soundfile are required for voice output. "
             "Install with: pip install sounddevice numpy soundfile"
         )
 
-    buf = io.BytesIO(audio)
-    try:
-        data, sr = sf.read(buf, dtype="float32")
-    except Exception:
-        # Fall back: treat as raw PCM
-        import struct
-
-        n = len(audio) // 2
-        data = (
-            np.array(struct.unpack(f"{n}h", audio[: n * 2]), dtype="float32") / 32768.0
-        )
-        sr = sample_rate
-
+    sr, data = decode_wav(audio, sample_rate)
     if abort_event is None:
         sd.play(data, sr, device=device)
         sd.wait()
         return
 
     data = np.asarray(data, dtype=np.float32)
-    if data.ndim == 2:
-        data = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0]
-    data = np.ascontiguousarray(data.reshape(-1))
     if data.size == 0:
         return
 
@@ -197,4 +242,10 @@ def play_wav(
                     pass
 
 
-__all__ = ["play_audio_file", "play_wav", "record_until_silence"]
+__all__ = [
+    "decode_wav",
+    "pitch_shift",
+    "play_audio_file",
+    "play_wav",
+    "record_until_silence",
+]

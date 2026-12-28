@@ -9,7 +9,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from openjarvis.speech.voice_io import play_audio_file, record_until_silence
+from openjarvis.speech.voice_io import (
+    pitch_shift,
+    play_audio_file,
+    record_until_silence,
+)
 
 
 class _FakeStream:
@@ -103,3 +107,30 @@ def test_play_audio_file_stops_on_failure_or_interrupt(monkeypatch, failure):
     with pytest.raises(type(failure)):
         play_audio_file("digest.wav")
     device.stop.assert_called_once()
+
+
+def test_pitch_shift_zero_returns_input_unchanged() -> None:
+    import numpy as np
+
+    x = np.array([0.1, -0.2, 0.3], dtype=np.float32)
+    assert np.array_equal(pitch_shift(x, 0.0, 16000), x)
+
+
+def test_pitch_shift_lowers_pitch_and_keeps_duration() -> None:
+    import numpy as np
+
+    sr = 16000
+    t = np.arange(sr, dtype=np.float64) / sr
+    x = (0.5 * np.sin(2 * np.pi * 220.0 * t)).astype(np.float32)
+
+    y = pitch_shift(x, -12.0, sr)  # one octave down
+
+    assert isinstance(y, np.ndarray)
+    # WSOLA restores ~the original length (small hop overshoot allowed).
+    assert abs(y.size - x.size) <= sr * 0.05
+    # Dominant spectral peak should land near 110 Hz.
+    windowed = y * np.hanning(y.size)
+    spectrum = np.abs(np.fft.rfft(windowed))
+    freqs = np.fft.rfftfreq(y.size, 1.0 / sr)
+    peak = freqs[int(np.argmax(spectrum[1:])) + 1]
+    assert peak == pytest.approx(110.0, rel=0.15)

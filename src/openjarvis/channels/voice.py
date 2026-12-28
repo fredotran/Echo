@@ -53,11 +53,26 @@ _BARGE_TAIL_GATE_SECONDS = 0.15
 # STT keyword barge-in (``barge_in_phrase`` set): playback-period audio is
 # transcribed on this interval and the reply is cut only when the phrase is
 # heard. The window must stay short enough that a quickly spoken phrase is
-# still inside it at the next check.
+# still inside it at the next check, and short enough that the TTS bleed
+# does not drown it out.
 _BARGE_STT_INTERVAL_SECONDS = 1.0
-_BARGE_STT_WINDOW_SECONDS = 3.0
-_BARGE_STT_MIN_SECONDS = 1.0
+# With no recent burst activity the mic only hears TTS bleed, so periodic
+# checks drop to this slower safety-net cadence instead of transcribing
+# Hydro's own voice every second.
+_BARGE_STT_IDLE_INTERVAL_SECONDS = 3.0
+_BARGE_STT_WINDOW_SECONDS = 2.0
+_BARGE_STT_MIN_SECONDS = 0.8
 _BARGE_STT_MIN_LEVEL = 300.0  # mean |int16 sample| below this is silence
+# A burst counts as "recent speech" for this long after its last loud
+# frame, keeping checks at the fast interval while the user is talking.
+_BARGE_ACTIVITY_SECONDS = 2.0
+
+# PCM writes to the output stream are sliced to this length so a barge-in
+# is noticed within ~one slice instead of one generated chunk.
+_SPEECH_WRITE_SECONDS = 0.1
+
+# Sentinel closing an item's step queue once its producer is done.
+_SPEECH_STEPS_END = object()
 
 # Fixed-interval checks alone mostly transcribe Hydro's own voice: the mic
 # hears the TTS bleed for the whole reply, so the absolute floor above
@@ -69,7 +84,7 @@ _BARGE_BASELINE_ALPHA = 0.05  # EMA step per frame (~1.6 s time constant)
 _BARGE_BURST_FACTOR = 1.8  # burst: level > max(factor, +margin) x baseline
 _BARGE_BURST_MARGIN = 600.0
 _BARGE_BURST_MIN_FRAMES = 2  # ~160 ms of loud frames confirms a burst
-_BARGE_BURST_QUIET_SECONDS = 0.35  # burst ends after this much non-loud audio
+_BARGE_BURST_QUIET_SECONDS = 0.3  # burst ends after this much non-loud audio
 _BARGE_BURST_MAX_SECONDS = 2.5  # fire mid-burst past this duration
 
 
@@ -106,6 +121,17 @@ class _BargeBurstGate:
         self._first_loud_at = 0.0
         self._burst_active = False
         self._burst_fired = False
+
+    @property
+    def seeded(self) -> bool:
+        """False during the first ~0.8 s while the baseline is estimated."""
+        return self._seed is None
+
+    def seconds_since_loud(self, now: float) -> float:
+        """Seconds since the last above-baseline frame (``inf`` before any)."""
+        if self._last_loud_at <= 0:
+            return float("inf")
+        return now - self._last_loud_at
 
     def feed(self, pcm: bytes, now: float) -> bool:
         """Consume one frame; True when a burst check is due."""
@@ -205,6 +231,131 @@ def speakable_text(text: str) -> str:
     return text.strip()
 
 
+class _PcmOutput:
+    """One PortAudio output stream shared by a whole spoken reply.
+
+    Opening and closing an ``sd.OutputStream`` per sentence makes the
+    driver emit a start/stop transient at every boundary — heard as a
+    stutter right after each phrase or pause. Reusing a single stream
+    across sentence chunks (and across LLM-streamed sentences) removes
+    those transitions; inter-sentence pauses are written as silence so
+    the stream never starves.
+    """
+
+    def __init__(self, device: Any = None) -> None:
+        self._device = device
+        self._stream: Any = None
+        self._sample_rate = 0
+        # The speech worker writes from its own thread while send()/
+        # disconnect() may close or abort the stream concurrently.
+        self._lock = threading.RLock()
+
+    def _ensure(self, sample_rate: int) -> Any:
+        import numpy as np
+        import sounddevice as sd
+
+        with self._lock:
+            if self._stream is None:
+                self._stream = sd.OutputStream(
+                    samplerate=sample_rate,
+                    channels=1,
+                    dtype="float32",
+                    device=self._device,
+                )
+                self._stream.start()
+                self._sample_rate = sample_rate
+                # Prime the fresh stream with ~50 ms of silence: opening a
+                # new PortAudio stream can emit a start pop on some drivers
+                # (codec unmute / buffer prime) right as the first real
+                # samples play — absorb it under silence instead.
+                self._stream.write(np.zeros(int(sample_rate * 0.05), dtype="float32"))
+            elif sample_rate != self._sample_rate:
+                self._close_locked()
+                return self._ensure(sample_rate)
+            return self._stream
+
+    def write(
+        self,
+        pcm: Any,
+        sample_rate: int,
+        abort_event: Optional[threading.Event] = None,
+    ) -> None:
+        """Write one float32 mono PCM chunk to the shared stream.
+
+        The abort flag is re-checked after ``_ensure`` because opening the
+        stream writes ~50 ms of priming silence first — a barge-in landing
+        during that prime must still stop the chunk itself.
+        """
+        if pcm is None or len(pcm) == 0:
+            return
+        import numpy as np
+
+        stream = self._ensure(sample_rate)
+        if abort_event is not None and abort_event.is_set():
+            return
+        with self._lock:
+            stream.write(np.asarray(pcm, dtype=np.float32))
+
+    def silence(
+        self, seconds: float, abort_event: Optional[threading.Event] = None
+    ) -> None:
+        """Pause for *seconds* without dropping the open stream.
+
+        With a live stream this writes silence frames in ~50 ms slices so
+        PortAudio never underruns, while the abort flag is still checked
+        every slice for a responsive barge-in. With no stream open it
+        degrades to a plain abort-aware wait (same as dead air).
+        """
+        if seconds <= 0:
+            return
+        with self._lock:
+            stream = self._stream
+            rate = self._sample_rate
+        if stream is None:
+            if abort_event is not None:
+                abort_event.wait(seconds)
+            return
+        import numpy as np
+
+        remaining = seconds
+        slice_s = 0.05
+        while remaining > 0 and not (abort_event is not None and abort_event.is_set()):
+            span = min(slice_s, remaining)
+            self.write(
+                np.zeros(int(rate * span), dtype="float32"),
+                rate,
+                abort_event,
+            )
+            remaining -= span
+
+    def abort(self) -> None:
+        """Discard buffered audio and release the stream (barge-in)."""
+        with self._lock:
+            stream, self._stream = self._stream, None
+            self._sample_rate = 0
+            if stream is not None:
+                for call in (stream.abort, stream.close):
+                    try:
+                        call()
+                    except Exception:
+                        pass
+
+    def close(self) -> None:
+        """Stop and release the stream after the buffered tail plays out."""
+        with self._lock:
+            self._close_locked()
+
+    def _close_locked(self) -> None:
+        stream, self._stream = self._stream, None
+        self._sample_rate = 0
+        if stream is not None:
+            for call in (stream.stop, stream.close):
+                try:
+                    call()
+                except Exception:
+                    pass
+
+
 @ChannelRegistry.register("voice")
 class VoiceChannel(BaseChannel):
     """Always-on wake-word voice channel running fully on the local machine.
@@ -261,6 +412,33 @@ class VoiceChannel(BaseChannel):
         self._playback_lock = threading.Lock()
         self._wake_lock = threading.RLock()
         self._stt_lock = threading.Lock()
+        self._tts_lock = threading.Lock()
+        # Shared PortAudio stream for all spoken audio: one stream per reply
+        # (and across LLM-streamed sentences) instead of one per sentence —
+        # stream open/close transients were heard as stutters at boundaries.
+        self._speech_out = _PcmOutput(device=self._voice_cfg.output_device or None)
+
+        # Speech pipeline: every speak request becomes an item carrying a
+        # step queue. A single producer thread synthesizes items in order —
+        # handing each to the playback worker as soon as it is picked up,
+        # then filling its step queue — while the worker only consumes
+        # ready steps. Synthesis therefore runs as far ahead of playback as
+        # the TTS backend allows (with Pocket TTS at voice_speed != 1.0 that
+        # is a whole-utterance WSOLA stretch per sentence, which used to
+        # stall every phrase boundary) without ever running two generations
+        # at once. Items carry a done Event so synchronous callers (_speak,
+        # tool confirmation) can wait; an epoch counter invalidates
+        # queued/synthesizing audio after a barge-in.
+        self._speech_items: "queue.Queue" = queue.Queue()  # awaiting synthesis
+        self._speech_ready: "queue.Queue" = queue.Queue()  # ready to play
+        self._speech_cond = threading.Condition()
+        self._speech_inflight = 0
+        self._speech_epoch = 0
+        self._speech_seq = 0
+        self._speech_stop = threading.Event()
+        self._speech_thread_lock = threading.Lock()
+        self._speech_producer: Optional[threading.Thread] = None
+        self._speech_worker: Optional[threading.Thread] = None
 
         # Barge-in state: while SPEAKING, a dedicated thread feeds mic frames
         # to the wake detector; a detection sets _speak_abort and the
@@ -308,6 +486,7 @@ class VoiceChannel(BaseChannel):
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop_event.clear()
+        self._speech_stop.clear()
         self._started_event.clear()
         self._start_error = None
         self._status = ChannelStatus.CONNECTING
@@ -327,11 +506,19 @@ class VoiceChannel(BaseChannel):
     def disconnect(self) -> None:
         """Stop listening and release the microphone."""
         self._stop_event.set()
+        self._speech_stop.set()
         self._speak_abort.set()
         self._stop_barge_listener()
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=5)
+        self._speech_out.abort()
+        producer = self._speech_producer
+        if producer is not None and producer.is_alive():
+            producer.join(timeout=2)
+        worker = self._speech_worker
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=2)
         self._thread = None
         self._status = ChannelStatus.DISCONNECTED
 
@@ -372,6 +559,11 @@ class VoiceChannel(BaseChannel):
             try:
                 if not audio_streamed:
                     self._speak(content)
+                # Streamed sentences were queued during ask() and may still
+                # be playing (or waiting in the speech pipeline): the input
+                # gate and the barge-in acknowledgement must only run once
+                # the last queued sentence has actually finished.
+                self._wait_speech_idle()
                 ok = True
             except Exception:
                 logger.exception("Voice playback failed")
@@ -384,6 +576,7 @@ class VoiceChannel(BaseChannel):
                 # _after_turn will actually start listening again. The barge
                 # listener is re-armed so a second wake word can cut the ack.
                 ack = self._voice_cfg.barge_in_ack.strip()
+                ack_spoken = False
                 if (
                     interrupted
                     and ack
@@ -393,8 +586,24 @@ class VoiceChannel(BaseChannel):
                 ):
                     self._speak_abort.clear()
                     self._start_barge_listener()
+                    # The ack plays after the abort, so the post-playback
+                    # gate below must be anchored to ITS end — gating from
+                    # _interrupted_at left the ack's own tail ungated and
+                    # Parakeet could transcribe "Yes, sir?" into the
+                    # follow-up utterance (Hydro answering itself).
+                    ack_spoken = True
                     try:
-                        self._speak(ack)
+                        self._speak(
+                            ack,
+                            pitch_semitones=float(
+                                getattr(
+                                    self._voice_cfg,
+                                    "barge_in_ack_semitones",
+                                    0.0,
+                                )
+                                or 0.0
+                            ),
+                        )
                     except Exception:
                         logger.debug("Barge-in acknowledgement failed", exc_info=True)
                     finally:
@@ -405,13 +614,18 @@ class VoiceChannel(BaseChannel):
                 # actually cut — synthesis teardown can take hundreds of ms
                 # and would otherwise mute the start of the command.
                 if interrupted:
-                    remaining = (
-                        self._interrupted_at + _BARGE_TAIL_GATE_SECONDS - time.time()
-                    )
-                    if remaining > 0:
-                        self._gate_input(remaining)
+                    if ack_spoken:
+                        self._gate_input(self._post_playback_gate_seconds())
+                    else:
+                        remaining = (
+                            self._interrupted_at
+                            + _BARGE_TAIL_GATE_SECONDS
+                            - time.time()
+                        )
+                        if remaining > 0:
+                            self._gate_input(remaining)
                 else:
-                    self._gate_input(_POST_PLAYBACK_GATE_SECONDS)
+                    self._gate_input(self._post_playback_gate_seconds())
                 self._publish_sent(channel, content, conversation_id)
                 # _after_turn reads this to pick the short post-barge-in
                 # listening timeout instead of follow_up_seconds; only the
@@ -498,17 +712,19 @@ class VoiceChannel(BaseChannel):
 
     def _get_tts(self) -> Any:
         if self._tts_backend is None:
-            from openjarvis.speech._tts_discovery import (
-                get_tts_backend,
-                voice_preferences,
-            )
+            with self._tts_lock:
+                if self._tts_backend is None:
+                    from openjarvis.speech._tts_discovery import (
+                        get_tts_backend,
+                        voice_preferences,
+                    )
 
-            preferred, _, _ = voice_preferences(self._get_config())
-            self._tts_backend = get_tts_backend(
-                preferred,
-                config=self._get_config(),
-                attempted=self._tts_attempted,
-            )
+                    preferred, _, _ = voice_preferences(self._get_config())
+                    self._tts_backend = get_tts_backend(
+                        preferred,
+                        config=self._get_config(),
+                        attempted=self._tts_attempted,
+                    )
         return self._tts_backend
 
     def _start_warmup(self) -> None:
@@ -769,7 +985,7 @@ class VoiceChannel(BaseChannel):
         capture = self._capture
         if capture is None:
             return
-        if self._barge_phrase():
+        if self._barge_phrases():
             # Keyword mode transcribes playback audio — it needs the STT
             # backend, not the wake-word model.
             if self._get_stt() is None:
@@ -791,11 +1007,15 @@ class VoiceChannel(BaseChannel):
             thread.join(timeout=0.5)
         self._barge_thread = None
 
-    def _barge_phrase(self) -> str:
-        return (self._voice_cfg.barge_in_phrase or "").strip()
+    def _barge_phrases(self) -> list[str]:
+        """Barge-in trigger phrases — ``barge_in_phrase`` accepts a single
+        string or a list of strings; blanks are dropped."""
+        raw = self._voice_cfg.barge_in_phrase or ""
+        items = raw if isinstance(raw, (list, tuple)) else [raw]
+        return [p for p in (str(item).strip() for item in items) if p]
 
     def _barge_listen(self) -> None:
-        if self._barge_phrase():
+        if self._barge_phrases():
             self._barge_listen_phrase()
         else:
             self._barge_listen_wake()
@@ -840,8 +1060,10 @@ class VoiceChannel(BaseChannel):
         The wake-word model cannot serve when the barge-in phrase differs
         from the assistant's name: the TTS voice saying the name is exactly
         what used to self-interrupt replies. STT keyword spotting accepts
-        any phrase at the cost of ~one transcription per interval — the
-        same trade-off ``_transcribe`` already pays per utterance.
+        any phrase at the cost of periodic transcriptions — kept cheap by
+        only checking at the fast interval where speech could be (recent
+        burst activity or a just-ended burst) and dropping to a slow
+        safety-net cadence on pure TTS bleed.
         """
         from openjarvis.speech.capture import frames_to_wav
 
@@ -879,7 +1101,22 @@ class VoiceChannel(BaseChannel):
                 now = time.time()
                 if len(buf) < min_bytes:
                     continue
-                if not burst_pending and now - last_check < _BARGE_STT_INTERVAL_SECONDS:
+                # Periodic checks only make sense where someone could be
+                # talking: during the baseline seed (bleed level unknown)
+                # or within _BARGE_ACTIVITY_SECONDS of the last loud
+                # frame they run at the fast interval; pure TTS bleed
+                # drops to the slow safety-net cadence so Parakeet is not
+                # re-transcribing Hydro's own voice every second.
+                recent_speech = (
+                    not gate.seeded
+                    or gate.seconds_since_loud(now) < _BARGE_ACTIVITY_SECONDS
+                )
+                if burst_pending:
+                    pass  # a burst just ended — check immediately
+                elif not recent_speech:
+                    if now - last_check < _BARGE_STT_IDLE_INTERVAL_SECONDS:
+                        continue
+                elif now - last_check < _BARGE_STT_INTERVAL_SECONDS:
                     continue
                 burst_pending = False
                 last_check = now
@@ -904,16 +1141,16 @@ class VoiceChannel(BaseChannel):
             logger.debug("Barge-in listener stopped", exc_info=True)
 
     def _barge_phrase_match(self, text: str) -> bool:
-        """True when ``text`` contains the barge-in phrase as whole words.
+        """True when ``text`` contains any barge-in phrase as whole words.
 
         Normalization lowercases, strips punctuation and maps the common
         Whisper spelling "okay" onto "ok", so "OK, stop." and "okay stop"
         both match a configured "ok stop". The space-padded substring check
         keeps matches contiguous and word-boundaried ("book report" cannot
-        fire "ok stop").
+        fire "ok stop", "attend" cannot fire "attends").
         """
-        phrase = self._barge_phrase()
-        if not phrase or not text:
+        phrases = self._barge_phrases()
+        if not text or not phrases:
             return False
 
         def norm(value: str) -> str:
@@ -921,23 +1158,53 @@ class VoiceChannel(BaseChannel):
             value = re.sub(r"\s+", " ", value)
             return re.sub(r"\bokay\b", "ok", value)
 
-        return f" {norm(phrase)} " in f" {norm(text)} "
+        haystack = f" {norm(text)} "
+        for phrase in phrases:
+            needle = norm(phrase).strip()
+            if needle and f" {needle} " in haystack:
+                return True
+        return False
 
     def _request_interrupt(self) -> None:
         """Cut the current utterance as soon as possible.
 
-        Sets the abort flag polled by the playback loops — ``play_wav``
-        notices it at the next ~100 ms chunk boundary and discards its
-        buffer on close, and the streaming path stops between generated
-        chunks. The PortAudio stream itself is only aborted by the thread
-        that owns it: calling ``abort()`` from this listener while another
-        thread sits inside a blocking ``write()`` can hang or crash the
-        process, so the flag alone carries the interrupt (~one chunk of
-        latency). ``_interrupted_at`` anchors the post-playback input gate
-        to the moment the audio actually stopped.
+        Sets the abort flag polled by the playback loops — the speech
+        worker notices it at the next ~100 ms write slice and discards the
+        PortAudio buffer on abort, and queued or in-flight synthesis is
+        dropped by the epoch bump in ``_speech_reset``. The stream itself
+        is only aborted by the thread that owns it: calling ``abort()``
+        from this listener while another thread sits inside a blocking
+        ``write()`` can hang or crash the process, so the flag alone
+        carries the interrupt (~one slice of latency). ``_interrupted_at``
+        anchors the post-playback input gate to the moment the audio
+        actually stopped.
         """
         self._speak_abort.set()
         self._interrupted_at = time.time()
+        self._speech_reset()
+
+    def _speech_reset(self) -> None:
+        """Invalidate queued and in-flight speech after a barge-in.
+
+        Bumps the speech epoch so the producer and the worker drop the
+        interrupted reply's remaining audio, zeroes the inflight count so
+        ``_wait_speech_idle`` does not wait on stale synthesis, and
+        releases the done events of items still sitting in either queue.
+        The item the producer is currently filling is not in a queue — it
+        resolves through the worker's stale check instead.
+        """
+        with self._speech_cond:
+            self._speech_epoch += 1
+            self._speech_inflight = 0
+            self._speech_cond.notify_all()
+        for q in (self._speech_items, self._speech_ready):
+            while True:
+                try:
+                    item = q.get_nowait()
+                except queue.Empty:
+                    break
+                if isinstance(item, dict):
+                    item["done"].set()
 
     # -- speech in/out ------------------------------------------------------------
 
@@ -971,14 +1238,203 @@ class VoiceChannel(BaseChannel):
         pattern = rf"^\s*(?:hey\s+|dis\s+|ok\s+)?{name}\b\s*[,.!?]?\s*"
         return re.sub(pattern, "", text, flags=re.IGNORECASE).strip()
 
-    def _speak(self, text: str) -> None:
+    # -- speech pipeline (producer threads feed a playback worker) ----------------
+
+    def _speak(self, text: str, *, pitch_semitones: float = 0.0) -> None:
+        """Speak *text* and wait until its playback has finished."""
+        item = self._enqueue_speech(
+            text, trail_pause=False, pitch_semitones=pitch_semitones
+        )
+        item["done"].wait()
+        error = item.get("error")
+        if error:
+            raise RuntimeError(error)
+
+    def _enqueue_speech(
+        self,
+        text: str,
+        *,
+        trail_pause: bool = False,
+        pitch_semitones: float = 0.0,
+    ) -> Dict[str, Any]:
+        """Queue *text* for playback; returns the item tracking its done."""
+        item = {
+            "seq": self._speech_seq,
+            "epoch": 0,
+            "text": text,
+            "trail_pause": trail_pause,
+            "pitch_semitones": pitch_semitones,
+            "done": threading.Event(),
+            "error": None,
+            "steps_q": queue.Queue(),
+        }
+        self._speech_seq += 1
+        if self._speech_stop.is_set():
+            # Channel is down: never leave a waiter hanging on a queue
+            # nobody will drain.
+            item["done"].set()
+            item["error"] = "channel stopped"
+            return item
+        self._ensure_speech_threads()
+        with self._speech_cond:
+            # Epoch and inflight are claimed together so a concurrent
+            # _speech_reset cannot strand the count.
+            item["epoch"] = self._speech_epoch
+            self._speech_inflight += 1
+        self._speech_items.put(item)
+        return item
+
+    def _ensure_speech_threads(self) -> None:
+        """Start the synthesis producer and playback worker (idempotent)."""
+        if self._speech_stop.is_set():
+            return
+        with self._speech_thread_lock:
+            if self._speech_stop.is_set():
+                return
+            if self._speech_producer is None or not self._speech_producer.is_alive():
+                self._speech_producer = threading.Thread(
+                    target=self._speech_producer_run,
+                    name="voice-speech-producer",
+                    daemon=True,
+                )
+                self._speech_producer.start()
+            if self._speech_worker is None or not self._speech_worker.is_alive():
+                self._speech_worker = threading.Thread(
+                    target=self._speech_worker_run,
+                    name="voice-speech",
+                    daemon=True,
+                )
+                self._speech_worker.start()
+
+    def _speech_get(self, q: "queue.Queue", block: bool) -> Optional[Dict[str, Any]]:
+        """Next item from *q*; None on empty queue or shutdown."""
+        while not self._speech_stop.is_set():
+            try:
+                if block:
+                    return q.get(timeout=0.2)
+                return q.get_nowait()
+            except queue.Empty:
+                if not block:
+                    return None
+        try:
+            return q.get_nowait()
+        except queue.Empty:
+            return None
+
+    def _speech_producer_run(self) -> None:
+        """Synthesize queued items ahead of playback, strictly in order.
+
+        Each item is handed to the playback worker as soon as it is picked
+        up, then its step queue is filled — the worker starts on the first
+        ready steps while synthesis continues behind it. One producer means
+        the TTS backend never sees two generations at once, and after a
+        barge-in the epoch check skips every stale item in microseconds
+        instead of making the acknowledgement wait behind queued synthesis.
+        """
+        try:
+            while not self._speech_stop.is_set():
+                item = self._speech_get(self._speech_items, block=True)
+                if item is None:
+                    break
+                self._speech_ready.put(item)
+                self._fill_item_steps(item)
+        except Exception:
+            logger.exception("Speech producer crashed")
+        finally:
+            self._drain_speech_items(self._speech_items)
+
+    def _fill_item_steps(self, item: Dict[str, Any]) -> None:
+        """Push *item*'s audio steps into its queue; always ends with the
+        sentinel so the consumer can never hang."""
+        steps_q = item["steps_q"]
+        try:
+            for step in self._item_audio_steps(item):
+                if self._speech_stop.is_set() or self._item_stale(item):
+                    break
+                steps_q.put(step)
+        except Exception as exc:
+            logger.exception("Speech synthesis failed for %r", item.get("text"))
+            item["error"] = str(exc)
+        finally:
+            steps_q.put(_SPEECH_STEPS_END)
+
+    def _speech_worker_run(self) -> None:
+        """Play speech items in order as their steps are produced."""
+        try:
+            while not self._speech_stop.is_set():
+                item = self._speech_get(self._speech_ready, block=True)
+                if item is None:
+                    break
+                self._play_item(item)
+        except Exception:
+            logger.exception("Speech worker crashed")
+        finally:
+            self._drain_speech_items(self._speech_ready)
+            self._speech_out.close()
+
+    def _play_item(self, item: Dict[str, Any]) -> None:
+        """Play one speech item from its producer-fed step queue."""
+        error = None
+        steps_q = item.get("steps_q")
+        if steps_q is None:
+            # Every enqueued item carries a queue; a hand-built one without
+            # it resolves immediately rather than hanging the worker.
+            self._resolve_item(item)
+            return
+        try:
+            while True:
+                try:
+                    step = steps_q.get(timeout=0.5)
+                except queue.Empty:
+                    # The producer may be mid-synthesis; re-check liveness
+                    # so a stale or shutdown item never waits on it.
+                    if self._speech_stop.is_set() or self._item_stale(item):
+                        break
+                    continue
+                if step is _SPEECH_STEPS_END:
+                    break
+                if step[0] == "audio":
+                    self._write_pcm(item, step[1], step[2])
+                else:
+                    self._speech_out.silence(step[1], self._speak_abort)
+                if self._speak_abort.is_set() or self._item_stale(item):
+                    break
+            if self._speak_abort.is_set():
+                # Barge-in: discard the PortAudio buffer so the cut is
+                # immediate instead of draining the queued tail.
+                self._speech_out.abort()
+        except Exception as exc:
+            logger.exception("Speech playback failed")
+            error = str(exc)
+        finally:
+            if error:
+                item["error"] = error
+            self._resolve_item(item)
+
+    def _item_audio_steps(self, item: Dict[str, Any]):
+        """Yield ``("audio", sample_rate, pcm)`` / ``("pause", seconds)``.
+
+        Consumed by the item's producer thread, which queues the steps for
+        the playback worker — audio is produced as fast as the TTS backend
+        allows while the worker plays whatever is already queued, so
+        first-audio latency is preserved and boundaries never stall. The
+        abort flag, the speech epoch and the stop event are re-checked so
+        an interrupted or superseded item stops producing audio promptly.
+        """
+        import numpy as np
+
         from openjarvis.speech._tts_discovery import (
             default_voice_for,
             voice_preferences,
         )
-        from openjarvis.speech.voice_io import play_wav
+        from openjarvis.speech.voice_io import decode_wav, pitch_shift
 
-        output_device = self._voice_cfg.output_device or None
+        def stale() -> bool:
+            return (
+                self._speak_abort.is_set()
+                or self._speech_stop.is_set()
+                or item.get("epoch") != self._speech_epoch
+            )
 
         tts = self._get_tts()
         if tts is None:
@@ -994,108 +1450,136 @@ class VoiceChannel(BaseChannel):
             synth_kwargs["voice_id"] = voice_id
 
         stream_fn = getattr(tts, "synthesize_stream", None)
-        chunks = [c for c in split_for_speech(speakable_text(text)) if c]
+        chunks = [c for c in split_for_speech(speakable_text(item["text"])) if c]
+        semitones = float(item.get("pitch_semitones") or 0.0)
         for index, chunk in enumerate(chunks):
-            if self._speak_abort.is_set():
-                break
+            if stale():
+                return
             if stream_fn is not None:
-                self._speak_chunk_stream(stream_fn, chunk, synth_kwargs, output_device)
-            else:
-                result = tts.synthesize(chunk, **synth_kwargs)
-                if self._speak_abort.is_set():
-                    # Interrupted while this chunk was being synthesized —
-                    # don't start playing audio the user already cut.
-                    break
-                play_wav(
-                    result.audio,
-                    sample_rate=result.sample_rate,
-                    device=output_device,
-                    abort_event=self._speak_abort,
-                )
-            # Punctuation-aware breathing room between sentences. Dead air,
-            # not synthesized silence — the TTS never sees it. The wait is
-            # abort-aware so a barge-in still cuts instantly during a pause.
-            if index < len(chunks) - 1:
-                pause = self._sentence_pause_seconds(chunk)
-                if pause > 0:
-                    self._speak_abort.wait(pause)
-
-    def _speak_chunk_stream(
-        self,
-        stream_fn: Any,
-        text: str,
-        synth_kwargs: Dict[str, Any],
-        output_device: Any,
-    ) -> None:
-        """Play one sentence chunk through a streaming TTS backend.
-
-        Audio reaches the speaker after the first generated frame (~100–200 ms
-        with Pocket TTS) instead of after the full synthesis, which halves the
-        perceived latency on long sentences.
-        """
-        try:
-            import sounddevice as sd
-        except ImportError:
-            raise RuntimeError(
-                "sounddevice is required for voice output. "
-                "Install with: pip install sounddevice"
-            )
-
-        stream_kwargs = {
-            key: value
-            for key, value in synth_kwargs.items()
-            if key in ("voice_id", "speed")
-        }
-        sample_rate, chunks = stream_fn(text, **stream_kwargs)
-        try:
-            with sd.OutputStream(
-                samplerate=sample_rate,
-                channels=1,
-                dtype="float32",
-                device=output_device,
-            ) as out:
+                stream_kwargs = {
+                    key: value
+                    for key, value in synth_kwargs.items()
+                    if key in ("voice_id", "speed")
+                }
+                sample_rate, gen = stream_fn(chunk, **stream_kwargs)
                 try:
-                    # Prime the fresh stream with ~50 ms of silence: opening a
-                    # new PortAudio stream can emit a start pop on some drivers
-                    # (codec unmute / buffer prime) right as the first real
-                    # samples play — absorb it under silence instead.
-                    import numpy as np
-
-                    out.write(np.zeros(int(sample_rate * 0.05), dtype="float32"))
-                    for pcm in chunks:
-                        if self._speak_abort.is_set():
-                            break
-                        out.write(pcm)
-                except Exception:
-                    # A playback failure propagates; the abort path exits
-                    # through the flag check above, not an exception.
-                    if not self._speak_abort.is_set():
-                        raise
+                    if semitones:
+                        # Pitch shifting needs the whole sentence chunk —
+                        # buffer the stream, shift, then re-chunk for
+                        # playback (same pattern as the WSOLA speed path).
+                        parts = [
+                            np.asarray(c, dtype=np.float32).reshape(-1) for c in gen
+                        ]
+                        audio = (
+                            np.concatenate(parts)
+                            if parts
+                            else np.zeros(0, dtype=np.float32)
+                        )
+                        audio = pitch_shift(audio, semitones, sample_rate)
+                        step = max(1, int(sample_rate * 0.1))
+                        for offset in range(0, audio.size, step):
+                            if stale():
+                                break
+                            yield (
+                                "audio",
+                                sample_rate,
+                                audio[offset : offset + step],
+                            )
+                    else:
+                        for pcm in gen:
+                            if stale():
+                                break
+                            yield ("audio", sample_rate, pcm)
                 finally:
-                    if self._speak_abort.is_set():
+                    close = getattr(gen, "close", None)
+                    if callable(close):
                         try:
-                            out.abort()
+                            close()
                         except Exception:
                             pass
-        finally:
-            # Release the TTS generator promptly instead of leaving it
-            # suspended until garbage collection.
-            close = getattr(chunks, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except Exception:
-                    pass
+            else:
+                result = tts.synthesize(chunk, **synth_kwargs)
+                if stale():
+                    return
+                sample_rate, data = decode_wav(result.audio, result.sample_rate)
+                if semitones:
+                    data = pitch_shift(data, semitones, sample_rate)
+                yield ("audio", sample_rate, data)
+            # Punctuation-aware breathing room between sentences — emitted
+            # as a pause step so collected audio stays identical to live.
+            if index < len(chunks) - 1 and not stale():
+                pause = self._sentence_pause_seconds(chunk)
+                if pause > 0:
+                    yield ("pause", pause)
+        if item.get("trail_pause") and not stale():
+            pause = self._sentence_pause_seconds(item["text"])
+            if pause > 0:
+                yield ("pause", pause)
+
+    def _write_pcm(self, item: Dict[str, Any], sample_rate: int, pcm: Any) -> None:
+        """Write one PCM array in ~100 ms slices for abort granularity."""
+        import numpy as np
+
+        data = np.asarray(pcm, dtype=np.float32).reshape(-1)
+        if data.size == 0:
+            return
+        step = max(1, int(sample_rate * _SPEECH_WRITE_SECONDS))
+        for offset in range(0, data.size, step):
+            if self._speak_abort.is_set() or self._item_stale(item):
+                return
+            self._speech_out.write(
+                data[offset : offset + step],
+                sample_rate,
+                self._speak_abort,
+            )
+
+    def _item_stale(self, item: Dict[str, Any]) -> bool:
+        """True when *item* was superseded (barge-in) or shutdown began."""
+        return self._speech_stop.is_set() or item.get("epoch") != self._speech_epoch
+
+    def _resolve_item(self, item: Dict[str, Any]) -> None:
+        """Mark *item* done and release send()/confirm() waiters."""
+        item["done"].set()
+        with self._speech_cond:
+            if item.get("epoch") == self._speech_epoch:
+                self._speech_inflight = max(0, self._speech_inflight - 1)
+            self._speech_cond.notify_all()
+
+    def _drain_speech_items(self, q: "queue.Queue") -> None:
+        """Release every item still sitting in *q* (thread shutdown path)."""
+        while True:
+            try:
+                item = q.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(item, dict):
+                item["done"].set()
+        with self._speech_cond:
+            self._speech_inflight = 0
+            self._speech_cond.notify_all()
+
+    def _wait_speech_idle(self) -> None:
+        """Block until every queued speech item has finished playing."""
+        with self._speech_cond:
+            while self._speech_inflight > 0 and not self._speech_stop.is_set():
+                self._speech_cond.wait(timeout=0.5)
+
+    def _post_playback_gate_seconds(self) -> float:
+        """Anti-feedback gate duration after normal playback."""
+        value = getattr(self._voice_cfg, "post_playback_gate_seconds", None)
+        if value is None:
+            return _POST_PLAYBACK_GATE_SECONDS
+        return float(value)
 
     def _speak_stream_sentence(self, text: str) -> bool:
-        """Speak one sentence of an LLM-streamed reply.
+        """Queue one sentence of an LLM-streamed reply for playback.
 
-        Invoked synchronously from ``system.ask(on_sentence=...)`` on the
-        voice thread while generation continues on the engine's stream —
-        the async pump buffers upcoming tokens, so playback and generation
-        overlap instead of running back to back. Returns ``False`` when
-        playback was interrupted so the caller can stop generating tokens
-        nobody will hear (barge-in).
+        Invoked from ``system.ask(on_sentence=...)`` on the voice thread.
+        The sentence is only enqueued — the speech worker synthesizes and
+        plays it while the LLM keeps streaming the next ones, so generation
+        runs ahead of playback instead of stalling at every boundary.
+        Returns ``False`` when playback was interrupted so the caller can
+        stop generating tokens nobody will hear (barge-in).
         """
         if self._speak_abort.is_set():
             return False
@@ -1107,17 +1591,7 @@ class VoiceChannel(BaseChannel):
             self._set_state(VoiceState.SPEAKING)
             self._speak_abort.clear()
             self._start_barge_listener()
-        try:
-            with self._playback_lock:
-                self._speak(text)
-            # Streamed sentences arrive back to back when the LLM is fast;
-            # keep the same human rhythm the chunk loop gives blocking
-            # replies — scaled by this sentence's own terminal punctuation.
-            pause = self._sentence_pause_seconds(text)
-            if pause > 0 and not self._speak_abort.is_set():
-                self._speak_abort.wait(pause)
-        except Exception:
-            logger.exception("Streamed speech failed")
+        self._enqueue_speech(text, trail_pause=True)
         return not self._speak_abort.is_set()
 
     def _sentence_pause_seconds(self, chunk: str) -> float:
@@ -1168,12 +1642,18 @@ class VoiceChannel(BaseChannel):
         """
         try:
             with self._confirm_lock:
-                with self._playback_lock:
-                    # A stale abort flag (e.g. an earlier barge-in this turn)
-                    # must not cut the question itself.
-                    self._speak_abort.clear()
-                    self._speak(prompt)
-                self._gate_input(0.3)
+                # A stale abort flag (e.g. an earlier barge-in this turn)
+                # must not cut the question itself.
+                self._speak_abort.clear()
+                # The prompt goes through the speech queue like any reply —
+                # it plays after whatever sentences are still pending, then
+                # its done event releases us for the yes/no capture.
+                item = self._enqueue_speech(prompt, trail_pause=False)
+                item["done"].wait()
+                if item.get("error"):
+                    logger.debug("Confirmation prompt failed: %s", item["error"])
+                    return False
+                self._gate_input(self._post_playback_gate_seconds())
                 answer = self._listen_confirmation()
             logger.info("Tool confirmation answer: %r", answer or "<none>")
             if not answer:
@@ -1226,10 +1706,21 @@ class VoiceChannel(BaseChannel):
             return ""
 
     def _set_state(self, state: VoiceState) -> None:
-        if self._state is state:
+        # Compare by value (==), not identity: tool_resolver reloads
+        # openjarvis.channels.* modules to repopulate registries, which can
+        # leave callers holding enum members of a previous class object.
+        if self._state == state:
             return
         logger.debug("Voice state: %s -> %s", self._state.value, state.value)
+        leaving_speaking = (
+            self._state == VoiceState.SPEAKING and state != VoiceState.SPEAKING
+        )
         self._state = state
+        if leaving_speaking:
+            # Reply finished (or was cut): release the shared stream so the
+            # next one starts fresh — reusing it across replies is fine too,
+            # but closing here keeps idle streams from lingering.
+            self._speech_out.close()
 
     def _publish_sent(self, channel: str, content: str, conversation_id: str) -> None:
         """Publish a CHANNEL_MESSAGE_SENT event on the bus."""

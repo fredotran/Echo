@@ -102,8 +102,16 @@ startup_timeout_seconds = 8.0
 max_utterance_seconds = 30.0
 acknowledgement_beep = true
 barge_in = true             # say the wake word mid-reply to interrupt it
+barge_in_phrase = ""        # e.g. "ok stop" — STT keyword barge-in instead
+                            # of the wake word; a TOML array gives several
+                            # triggers: ["ok stop", "attends"] (see notes)
 barge_in_ack = "Yes, sir?"  # spoken ack after a barge-in; "" to disable
+barge_in_ack_semitones = 0.0  # pitch shift on the ack only — negative is
+                            # deeper (-2 ≈ two semitones down), duration kept
 barge_in_timeout_seconds = 2.0  # max wait for your answer after the ack
+sentence_pause_ms = 0       # pause between spoken sentences ("?"/"…" take 2x)
+post_playback_gate_seconds = 0.4  # mic muted this long after speech ends —
+                            # raise on loud speakers, lower for headphones
 llm_warm = true             # preload the chat LLM while idle, keep it resident
 llm_keep_alive = "30m"      # Ollama unload delay; "-1" = never unload
 
@@ -111,7 +119,7 @@ llm_keep_alive = "30m"      # Ollama unload delay; "-1" = never unload
 backend = "faster-whisper"
 model = "small"
 tts_backend = "pocket_tts"
-voice_speed = 1.0           # ignored by pocket_tts (no speed control)
+voice_speed = 1.0           # pocket_tts time-stretches via WSOLA when != 1.0
 beam_size = 5               # whisper decode width; 1 = greedy, ~2-3x faster
 hotwords = ""               # comma-separated terms biased in transcription
                             # (e.g. "Hydro, Ollama, ROS") — faster-whisper only
@@ -147,7 +155,11 @@ remains the automatic fallback:
   are first-class languages. You can also clone a voice: pass the path of a
   clean ~10 s wav sample as `voice_id`, or pre-compute it once with
   `pocket-tts export-voice` and use the resulting `.safetensors` file, which
-  loads much faster. Note: `voice_speed` has no effect with this backend.
+  loads much faster. `voice_speed` other than `1.0` switches synthesis to a
+  buffered whole-utterance pass followed by a WSOLA time-stretch — correct,
+  but the first audio of each sentence arrives only after the full stretch,
+  so the speech pipeline prefetches the next sentence during playback to
+  keep boundaries smooth.
 - **`kokoro`** — the original default; `ff_siwis` is its French voice,
   `bm_george` a British male one. It needs `espeak-ng` for out-of-dictionary
   words, and honors `voice_speed`.
@@ -174,12 +186,34 @@ text channels.
 
 ## Behavior notes
 
-- **No self-triggering.** While Hydro speaks, incoming audio is ignored and
-  frames captured during playback are discarded by timestamp, so the
-  assistant cannot answer its own voice.
-- **Interrupting (barge-in).** Say the wake word while Hydro is speaking to
-  cut the reply short — playback stops within a few hundred milliseconds,
-  Hydro answers with a short acknowledgement (`barge_in_ack`, "Yes, sir?" by
+- **No self-triggering.** While Hydro speaks, the microphone is owned by the
+  barge-in listener and frames captured during playback are discarded by
+  timestamp, so the assistant cannot answer its own voice. The same gating
+  covers the spoken barge-in acknowledgement: after "Yes, sir?" the mic
+  stays muted for `post_playback_gate_seconds` so the ack itself cannot be
+  transcribed into your follow-up command.
+- **Interrupting (barge-in).** Two trigger modes, selected by
+  `barge_in_phrase`:
+  - *Wake word (default, `barge_in_phrase = ""`)* — say the assistant's name
+    while Hydro is speaking to cut the reply short. Because there is no
+    acoustic echo cancellation, a reply that itself contains the name (or a
+    voice the detector confuses with yours) can cut playback early — this is
+    the mode to avoid when replies routinely say "Hydro".
+  - *Phrase (`barge_in_phrase = "ok stop"`)* — the barge-in listener
+    transcribes playback-period audio with the STT backend and interrupts
+    only when the phrase is heard as whole words ("OK, stop." and "okay
+    stop" both match). The knob takes a string for one trigger or a TOML
+    array for several — `barge_in_phrase = ["ok stop", "attends"]` fires on
+    any entry, each still matched as a whole phrase. Prefer multi-word
+    triggers: a bare "stop" also fires whenever Hydro's own reply says the
+    word. Checks run at a fast cadence while your voice stands
+    out from the speaker bleed (a burst gate tracks the bleed level), drop
+    to a slow safety-net cadence on pure TTS audio, and fire immediately
+    when a burst ends — so the CPU cost stays low and the cut lands about a
+    second after you stop talking.
+
+  In both modes playback stops within a few hundred milliseconds, Hydro
+  answers with a short acknowledgement (`barge_in_ack`, "Yes, sir?" by
   default), and the follow-up window opens for your next command, like a
   real conversation. Since the ack expects an immediate answer,
   `barge_in_timeout_seconds` (2 s by default) caps how long Hydro waits for
@@ -187,14 +221,17 @@ text channels.
   reuse `follow_up_seconds` instead. Set `barge_in = false` to disable
   interruptions entirely, or `barge_in_ack = ""` to cut playback without the
   spoken acknowledgement.
-  Because there is no acoustic echo cancellation, a reply that itself
-  contains the wake word (or a voice the detector confuses with yours) can
-  cut playback early — disable barge-in or raise `wake_threshold` if that
-  happens.
 - **Follow-ups.** After a reply you have `follow_up_seconds` to answer back
   without repeating the wake word.
 - **Acknowledgement.** A short beep confirms the wake word was heard; set
   `acknowledgement_beep = false` to disable it.
+- **Speech pipeline.** Replies are split into sentences that queue on a
+  dedicated playback worker; while one sentence plays, the next is already
+  being synthesized (lookahead prefetch), and all sentences share a single
+  audio stream — so phrase boundaries no longer stall for a full TTS
+  generation, which is what used to sound like stuttering. Set
+  `sentence_pause_ms` (e.g. `150`) if you want a more human rhythm between
+  sentences.
 - **Preroll.** The half second of audio just before detection is kept so the
   first syllables of your sentence are not clipped, and a leading wake word
   is stripped from the transcript.
@@ -259,4 +296,6 @@ memory tools) is the safe default for a first deployment.
 | Wake word never fires | Threshold too high, wrong input device, or model trained for different phrasing — test with `livekit-wakeword listen` |
 | Fires constantly | Threshold too low / short wake word — raise `wake_threshold` or retrain a two-word phrase |
 | No reply spoken | `jarvis hydro --check` — usually a missing TTS package (or espeak-ng for kokoro) |
-| Hydro hears itself | Fixed by design (timestamp gating); if it recurs, lower speaker volume or use headphones |
+| Hydro hears itself | Fixed by design (timestamp gating, including the barge-in ack tail); if it recurs, raise `post_playback_gate_seconds` or use headphones |
+| Barge-in phrase never fires | Speaker bleed too loud for the voice to stand out — lower volume, move closer to the mic, or pick a shorter phrase |
+| Reply sounds choppy between sentences | `voice_speed != 1.0` forces whole-utterance WSOLA synthesis — the pipeline prefetches, but `voice_speed = 1.0` is the smoothest option |

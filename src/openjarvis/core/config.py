@@ -1466,6 +1466,10 @@ class VoiceChannelConfig:
     # follow-up window opens — the Jarvis-style "Yes, sir?". Set to an empty
     # string to cut playback without acknowledging.
     barge_in_ack: str = "Yes, sir?"
+    # Optional semitone shift applied to the barge-in acknowledgement only —
+    # negative values sound deeper. 0 keeps the backend's natural pitch and
+    # the shift preserves the clip's duration (resample + WSOLA).
+    barge_in_ack_semitones: float = 0.0
     # After a barge-in, "Yes, sir?" expects an immediate answer: this is the
     # maximum time to wait for speech to start before returning to the wake
     # word (the normal follow_up_seconds applies to full replies). Set to 0
@@ -1477,13 +1481,20 @@ class VoiceChannelConfig:
     # take twice the base, "." and "!" take it once — questions and trailing
     # thoughts breathe longer, like a human speaker.
     sentence_pause_ms: int = 0
-    # Barge-in trigger phrase. Empty (default) keeps the historical behavior:
-    # the wake-word model itself cuts playback — but the TTS voice saying the
-    # assistant's name then self-interrupts the reply. Set a phrase such as
-    # "ok stop" to switch the barge-in listener to STT keyword spotting: it
-    # transcribes playback-period audio and interrupts only when the phrase
-    # is heard, so the name can be spoken freely mid-reply.
-    barge_in_phrase: str = ""
+    # How long input stays ignored after playback ends, so the tail of the
+    # assistant's own voice decaying in the room cannot trigger a new turn.
+    # Raise it on loud speakers / reverberant rooms; lower it for headphones.
+    post_playback_gate_seconds: float = 0.4
+    # Barge-in trigger phrase(s). Empty (default) keeps the historical
+    # behavior: the wake-word model itself cuts playback — but the TTS voice
+    # saying the assistant's name then self-interrupts the reply. Set a
+    # phrase such as "ok stop" — a string for one trigger, a TOML array for
+    # several — to switch the barge-in listener to STT keyword spotting: it
+    # transcribes playback-period audio and interrupts only when a phrase
+    # is heard, so the name can be spoken freely mid-reply. Prefer
+    # multi-word phrases: a bare "stop" also fires whenever the reply
+    # itself says the word.
+    barge_in_phrase: str | list[str] = ""
     # Global deadline for a spoken tool-confirmation answer ("Allow
     # execution of tool 'X'?"). No answer in time = refusal (fail-closed).
     confirm_timeout_seconds: float = 6.0
