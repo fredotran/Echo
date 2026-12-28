@@ -54,6 +54,66 @@ def _import_pocket_tts() -> Any:
         return pocket_tts
 
 
+def _wsola_time_stretch(
+    samples: Any, speed: float, sample_rate: int
+) -> Any:
+    """WSOLA time-scale modification — pitch-preserving speed change.
+
+    ``speed`` < 1 slows playback (longer output), > 1 speeds it up. Each
+    output frame searches ±10 ms around its nominal input position for the
+    offset that best correlates with the previous frame's tail, which keeps
+    phase coherent on voiced speech. Returns float32 mono numpy.
+    """
+    import numpy as np
+
+    x = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if (
+        x.size == 0
+        or not np.isfinite(speed)
+        or speed <= 0
+        or abs(speed - 1.0) < 1e-3
+    ):
+        return x
+
+    frame = max(64, int(round(sample_rate * 0.030)))  # 30 ms window
+    hop_a = max(16, int(round(sample_rate * 0.010)))  # 10 ms analysis hop
+    hop_s = int(round(hop_a / speed))  # synthesis hop: TSF = hop_s/hop_a
+    if hop_s < 8 or hop_s >= int(frame * 0.9):
+        # Degenerate stretch factor — overlap would collapse; keep native speed.
+        return x
+    max_shift = hop_a
+    window = np.hanning(frame)
+    overlap = frame - hop_s
+
+    n_frames = x.size // hop_a + 1
+    out = np.zeros((n_frames - 1) * hop_s + frame, dtype=np.float64)
+    wsum = np.zeros_like(out)
+
+    pad = frame + max_shift + hop_s + hop_a
+    xp = np.concatenate([x, np.zeros(pad, dtype=np.float32)])
+
+    out[0:frame] += xp[0:frame] * window
+    wsum[0:frame] += window
+    ref = xp[hop_s:frame]  # tail of frame 0, length = overlap
+    for k in range(1, n_frames):
+        nominal = k * hop_a
+        seg = xp[nominal - max_shift : nominal + max_shift + overlap]
+        if seg.size != 2 * max_shift + overlap:
+            break
+        # scores[j] correlates ref with the candidate starting at delta j-max_shift
+        cands = np.lib.stride_tricks.sliding_window_view(seg, overlap)
+        delta = int(np.argmax(cands @ ref)) - max_shift
+        s_k = nominal + delta
+        pos = k * hop_s
+        out[pos : pos + frame] += xp[s_k : s_k + frame] * window
+        wsum[pos : pos + frame] += window
+        ref = xp[s_k + hop_s : s_k + frame]
+
+    np.divide(out, np.maximum(wsum, 1e-8), out=out)
+    target = int(round(x.size / speed))
+    return out[: min(out.size, target + hop_s)].astype(np.float32)
+
+
 @TTSRegistry.register("pocket_tts")
 class PocketTTSBackend(TTSBackend):
     """Pocket TTS — local CPU streaming voice synthesis, multilingual."""
@@ -97,7 +157,6 @@ class PocketTTSBackend(TTSBackend):
         # Generation is documented as not thread-safe by upstream; inference
         # and cache eviction are both guarded by this lock.
         self._lock = threading.RLock()
-        self._speed_warned = False
 
     # -- language / voice resolution -----------------------------------------
 
@@ -182,13 +241,6 @@ class PocketTTSBackend(TTSBackend):
         self, voice_id: str, speed: float
     ) -> Tuple[Any, Any, str]:
         """Return ``(model, voice_state, language)`` for a synthesis request."""
-        if speed != 1.0 and not self._speed_warned:
-            self._speed_warned = True
-            logger.warning(
-                "Pocket TTS does not support speed adjustment; "
-                "voice_speed=%s is ignored",
-                speed,
-            )
         voice = voice_id or _DEFAULT_VOICE_ID
         language = self._lang_for_voice(voice)
         with self._lock:
@@ -212,6 +264,7 @@ class PocketTTSBackend(TTSBackend):
                 state, text, frames_after_eos=self._frames_after_eos
             )
         samples = audio.detach().cpu().numpy()
+        samples = _wsola_time_stretch(samples, speed, model.sample_rate)
 
         buf = io.BytesIO()
         sf.write(buf, samples, model.sample_rate, format=output_format.upper())
@@ -249,11 +302,31 @@ class PocketTTSBackend(TTSBackend):
         def _chunks() -> Iterator[Any]:
             import numpy as np
 
+            if speed == 1.0:
+                with self._lock:
+                    for chunk in model.generate_audio_stream(
+                        state, text, frames_after_eos=self._frames_after_eos
+                    ):
+                        yield chunk.detach().cpu().numpy().astype(
+                            np.float32, copy=False
+                        )
+                return
+            # WSOLA needs the whole utterance for phase coherence: buffer the
+            # synthesis, stretch, then re-chunk for playback.
             with self._lock:
-                for chunk in model.generate_audio_stream(
-                    state, text, frames_after_eos=self._frames_after_eos
-                ):
-                    yield chunk.detach().cpu().numpy().astype(np.float32, copy=False)
+                parts = [
+                    chunk.detach().cpu().numpy()
+                    for chunk in model.generate_audio_stream(
+                        state, text, frames_after_eos=self._frames_after_eos
+                    )
+                ]
+            audio = (
+                np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+            )
+            audio = _wsola_time_stretch(audio, speed, sample_rate)
+            step = max(1, int(sample_rate * 0.1))
+            for offset in range(0, audio.size, step):
+                yield audio[offset : offset + step].astype(np.float32, copy=False)
 
         return sample_rate, _chunks()
 

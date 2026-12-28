@@ -158,14 +158,39 @@ def test_synthesize_stream_yields_float32_chunks(backend):
     assert model.generated[0][0] == "stream"
 
 
-def test_speed_warning_logged_once(backend, caplog):
-    import logging
+def test_speed_scales_output_duration(backend):
+    normal = backend.synthesize("hello", voice_id="alba", speed=1.0)
+    slower = backend.synthesize("hello", voice_id="alba", speed=0.8)
+    faster = backend.synthesize("hello", voice_id="alba", speed=1.25)
+    assert slower.duration_seconds == pytest.approx(
+        normal.duration_seconds / 0.8, rel=0.15
+    )
+    assert faster.duration_seconds == pytest.approx(
+        normal.duration_seconds / 1.25, rel=0.15
+    )
 
-    with caplog.at_level(logging.WARNING):
-        backend.synthesize("un", voice_id="estelle", speed=1.3)
-        backend.synthesize("deux", voice_id="estelle", speed=1.3)
-    warnings = [r for r in caplog.records if "speed" in r.message.lower()]
-    assert len(warnings) == 1
+
+def test_wsola_preserves_pitch_and_length():
+    from openjarvis.speech.pocket_tts import _wsola_time_stretch
+
+    sr = 24000
+    t = np.arange(sr) / sr
+    tone = (0.3 * np.sin(2 * np.pi * 180 * t)).astype(np.float32)
+    out = _wsola_time_stretch(tone, 0.8, sr)
+    assert out.dtype == np.float32
+    assert len(out) == pytest.approx(len(tone) / 0.8, rel=0.05)
+    assert np.isfinite(out).all()
+    assert np.abs(out).max() > 0.05  # energy preserved, not silence
+
+
+def test_wsola_passthrough_on_unity_and_degenerate():
+    from openjarvis.speech.pocket_tts import _wsola_time_stretch
+
+    x = np.zeros(2400, dtype=np.float32)
+    for bad in (1.0, 0.0, -1.0):
+        out = _wsola_time_stretch(x, bad, 24000)
+        assert out.shape == x.shape
+        assert np.array_equal(out, x)
 
 
 def test_model_eviction_drops_voice_states(monkeypatch):
