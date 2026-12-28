@@ -57,7 +57,11 @@ class QueryOrchestrator:
         except Exception:
             available = []
         if available and upgrade not in available:
-            logger.info(
+            # Expected on single-engine setups (e.g. the voice channel, which
+            # only sees the :8080 model list): the preset simply cannot be
+            # served here, so keeping the base model is routine — not worth
+            # an INFO line on every complex turn.
+            logger.debug(
                 "Upgrade model %r not available on engine; keeping %r",
                 upgrade,
                 base,
