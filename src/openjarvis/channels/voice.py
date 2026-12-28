@@ -83,16 +83,16 @@ _SPEECH_STEPS_END = object()
 _IDLE_SPEECH_CONFIRM_SECONDS = 0.4
 
 # Startup greeting (``startup_greeting``): Hydro says hello once the channel
-# is up, then offers help with one of these phrases picked at random.
-_GREETING_HELP_PHRASES = (
-    "How can I help you?",
-    "What can I do for you?",
-    "How may I assist you?",
-    "What do you need, sir?",
-    "How can I be of service?",
-    "What would you like to do?",
-    "At your service. What do you need?",
-    "Ready when you are. What can I do for you?",
+# is up — one complete greeting picked at random from this pool.
+_GREETING_PHRASES = (
+    "Hello Sir. How can I help you?",
+    "Good day, sir. What can I do for you?",
+    "At your service, sir. How may I assist you?",
+    "Hello, sir. What would you like to do?",
+    "Good to see you, sir. How can I be of service?",
+    "Sir, I'm ready. What do you need?",
+    "Greetings, sir. Ready when you are — what can I do for you?",
+    "Hello Sir. What may I do for you today?",
 )
 
 # Exit reply (``exit_phrase`` trigger): one of these farewells is picked at
@@ -501,6 +501,9 @@ class VoiceChannel(BaseChannel):
         # wake-word gating to plain speech detection until disconnect.
         self._session_active = False
         self._idle_speech_frames = 0
+        # ``startup_greeting`` defers to the first wake-word detection of the
+        # session: "Hydro" is answered by a greeting, then listening starts.
+        self._greeting_pending = False
 
         # Progressive speech: while an utterance is being handled this holds
         # a callable that speaks each LLM-streamed sentence as it completes.
@@ -539,6 +542,7 @@ class VoiceChannel(BaseChannel):
         self._state = VoiceState.IDLE
         self._session_active = False
         self._idle_speech_frames = 0
+        self._greeting_pending = self._voice_cfg.startup_greeting
         self._thread = threading.Thread(
             target=self._run, name="voice-channel", daemon=True
         )
@@ -848,16 +852,18 @@ class VoiceChannel(BaseChannel):
     # -- the always-on loop -------------------------------------------------------
 
     def _greeting_text(self) -> str:
-        """Startup greeting: a hello plus one random offer of help."""
-        return f"Hello Sir. {random.choice(_GREETING_HELP_PHRASES)}"
+        """Startup greeting: one complete variant picked at random."""
+        return random.choice(_GREETING_PHRASES)
 
     def _greet(self) -> None:
         """Speak the startup greeting once, then return to idle.
 
-        Runs the same SPEAKING cycle as a reply — barge listener armed, mic
-        gated on the tail — but skips the turn bookkeeping: there is no
-        follow-up window and no "Yes, sir?" ack after an interrupt, the
-        loop simply goes back to waiting for the wake word.
+        Runs on the first wake-word detection of the session (see
+        ``_greeting_pending``): the same SPEAKING cycle as a reply — barge
+        listener armed, mic gated on the tail — but skips the turn
+        bookkeeping: there is no follow-up window and no "Yes, sir?" ack
+        after an interrupt, the loop simply goes back to waiting for the
+        wake word.
         """
         if self._speech_stop.is_set():
             return
@@ -909,8 +915,6 @@ class VoiceChannel(BaseChannel):
             "Voice channel listening for the wake word (%s)",
             self._voice_cfg.assistant_name,
         )
-        if self._voice_cfg.startup_greeting:
-            self._greet()
         try:
             while not self._stop_event.is_set():
                 if (
@@ -960,6 +964,11 @@ class VoiceChannel(BaseChannel):
         )
         with self._wake_lock:
             wake.reset()
+        if self._greeting_pending:
+            # First wake of the session: answer "Hydro" with the greeting,
+            # then start listening for the actual command.
+            self._greeting_pending = False
+            self._greet()
         self._begin_listening(follow_up=False)
         if self._voice_cfg.acknowledgement_beep:
             self._beep()

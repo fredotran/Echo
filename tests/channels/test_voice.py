@@ -186,44 +186,61 @@ def test_full_turn_end_to_end(monkeypatch):
     assert capture.stopped
 
 
-def test_startup_greeting_spoken_on_connect(monkeypatch):
-    """startup_greeting says hello + a random help offer once at connect,
-    then the channel goes back to waiting for the wake word."""
+def test_startup_greeting_on_first_wake(monkeypatch):
+    """startup_greeting stays silent until the first wake word, then speaks
+    one random greeting before listening for the command."""
     channel, capture, stt, tts, played = _make_channel(
         monkeypatch, startup_greeting=True
     )
     channel.connect()
 
-    # The greeting runs on the voice thread: IDLE is only restored by
-    # _greet's finally block, so state==IDLE + synthesized audio means the
-    # whole greeting cycle completed.
+    # Nothing is spoken before the first "Hydro".
+    time.sleep(0.3)
+    assert tts.synthesized == []
+
+    capture.feed(WAKE)
+
+    # The greeting runs on the voice thread: LISTENING is only reached via
+    # _greet's SPEAKING cycle followed by _begin_listening, so this state
+    # plus synthesized audio means the whole greeting completed.
     deadline = time.time() + 10
     while time.time() < deadline:
         if (
             tts.synthesized
             and played.is_set()
-            and channel.voice_state == VoiceState.IDLE
+            and channel.voice_state == VoiceState.LISTENING
         ):
             break
         time.sleep(0.02)
     else:
         pytest.fail("startup greeting never completed")
 
+    # Let the no-speech timeout return to IDLE, then wake again: the
+    # greeting must not repeat (_greeting_pending was consumed).
+    synthesized_after_greeting = len(tts.synthesized)
+    deadline = time.time() + 5
+    while channel.voice_state != VoiceState.IDLE and time.time() < deadline:
+        capture.feed(SILENCE)
+        time.sleep(0.05)
+    assert channel.voice_state == VoiceState.IDLE
+    capture.feed(WAKE)
+    time.sleep(0.3)
+
     channel.disconnect()
 
-    from openjarvis.channels.voice import _GREETING_HELP_PHRASES
+    from openjarvis.channels.voice import _GREETING_PHRASES
 
     spoken = " ".join(tts.synthesized)
-    assert "Hello Sir" in spoken
-    assert any(phrase in spoken for phrase in _GREETING_HELP_PHRASES)
-    assert channel.voice_state == VoiceState.IDLE
+    assert sum(phrase in spoken for phrase in _GREETING_PHRASES) == 1
+    assert len(tts.synthesized) == synthesized_after_greeting
     assert stt.calls == 0  # a greeting is not a turn — nothing transcribed
 
 
 def test_no_startup_greeting_when_disabled(monkeypatch):
     channel, capture, stt, tts, played = _make_channel(monkeypatch)
     channel.connect()
-    time.sleep(0.3)
+    capture.feed(WAKE)
+    time.sleep(0.5)
     channel.disconnect()
     assert tts.synthesized == []
 

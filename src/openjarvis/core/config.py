@@ -1498,10 +1498,11 @@ class VoiceChannelConfig:
     # Global deadline for a spoken tool-confirmation answer ("Allow
     # execution of tool 'X'?"). No answer in time = refusal (fail-closed).
     confirm_timeout_seconds: float = 6.0
-    # Greet once when the channel comes up: "Hello Sir." plus a random
-    # offer of help, spoken through the normal TTS voice. The greeting can
-    # be cut short like any reply (wake word / barge-in phrase); set false
-    # to start listening silently.
+    # Greet on the first wake-word detection of the session: one randomly
+    # picked greeting ("Hello Sir. How can I help you?", …), spoken through
+    # the normal TTS voice before listening for the command. The greeting
+    # can be cut short like any reply (wake word / barge-in phrase); set
+    # false to start listening silently.
     startup_greeting: bool = True
     # Once the session is activated (the first wake-word detection), idle no
     # longer requires the wake word: any speech sustained for ~0.4 s starts

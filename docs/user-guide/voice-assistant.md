@@ -112,8 +112,8 @@ barge_in_phrase = ""        # e.g. "ok stop" — STT keyword barge-in instead
 barge_in_ack = "Yes, sir?"  # spoken ack after a barge-in; "" to disable
 barge_in_ack_semitones = 0.0  # pitch shift on the ack only — negative is
                             # deeper (-2 ≈ two semitones down), duration kept
-startup_greeting = true       # "Hello Sir." + a random offer of help at
-                            # startup; interruptible like any reply
+startup_greeting = true       # one random greeting on the first wake word;
+                            # interruptible like any reply
 always_listening = false      # after the first wake, sustained speech opens
                             # a turn — no need to repeat the wake word
 idle_speech_threshold = 0     # 0 = reuse silence_threshold; raise in noisy
@@ -223,12 +223,14 @@ text channels.
 
 ## Behavior notes
 
-- **Startup greeting.** With `startup_greeting = true` (the default), Hydro
-  says "Hello Sir." plus a randomly chosen offer of help as soon as the
-  channel comes up, then waits for the wake word. The greeting goes through
-  the normal TTS voice and can be cut short like any reply; there is no
-  follow-up window or "Yes, sir?" ack after it — the loop just returns to
-  idle.
+- **Startup greeting.** With `startup_greeting = true` (the default), the
+  first wake-word detection of the session is answered with one randomly
+  picked greeting ("Hello Sir. How can I help you?", "Good day, sir. What
+  can I do for you?", …) before listening for the command — say "Hydro"
+  and Hydro greets you back, then waits for what you need. The greeting
+  goes through the normal TTS voice and can be cut short like any reply;
+  there is no follow-up window or "Yes, sir?" ack after it — the loop just
+  returns to listening for the command.
 - **No self-triggering.** While Hydro speaks, the microphone is owned by the
   barge-in listener and frames captured during playback are discarded by
   timestamp, so the assistant cannot answer its own voice. The same gating

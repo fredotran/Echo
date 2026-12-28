@@ -179,8 +179,9 @@ transcript at debug level for trigger tuning. `barge_in_ack_semitones`
 pitch-shifts the spoken acknowledgement (negative = deeper).
 
 **Startup greeting and always-listening idle.** `startup_greeting` (default
-`true`) makes Hydro say "Hello Sir." plus a randomly chosen offer of help
-when the channel connects — barge-in capable, no follow-up window. With
+`true`) answers the session's first wake-word detection with one randomly
+picked greeting ("Hello Sir. How can I help you?", "Good day, sir. …")
+before listening for the command — barge-in capable, no follow-up window. With
 `always_listening`, the wake word only activates the session: the first
 detection flips idle into speech detection, and every return to idle
 listens for ~0.4 s of sustained speech (threshold tunable via

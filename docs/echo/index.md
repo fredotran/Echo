@@ -47,10 +47,11 @@ and tuning details live in the
   "Hydro, what's in ~/Downloads" or "run the tests" actually executes.
 - **Delegate to managed agents** — the `managed_agent` tool lets Hydro hand a
   task to a persistent agent in `agents.db` and report back its findings.
-- **Greet, then just talk** — `startup_greeting` has Hydro say hello plus a
-  random offer of help when the channel comes up, and `always_listening`
-  means the wake word is only needed once per session: after the first
-  detection, any sustained speech opens a turn.
+- **Greet, then just talk** — say "Hydro" and `startup_greeting` answers
+  with a random greeting ("Hello Sir. How can I help you?", …) before
+  listening for the command, and `always_listening` means the wake word is
+  only needed once per session: after the first detection, any sustained
+  speech opens a turn.
 - **Interrupt naturally** — barge-in trigger phrases (`barge_in_phrase`,
   e.g. `["ok stop", "wait a minute"]`) cut a reply short, a spoken
   acknowledgement opens the follow-up window, and `exit_phrase` ("hydro
