@@ -127,13 +127,12 @@ desktop = [
     "sounddevice>=0.5",
     "soundfile>=0.12",
 ]
-# Local neural TTS. Kokoro pulls spacy/misaki for G2P; espeak-ng must also be
-# present on PATH (brew install espeak-ng) for out-of-dictionary words.
+# Local neural TTS. Pocket TTS runs on CPU (no VRAM contention with the LLM
+# servers); voices are catalog names or wav/hf:// URIs for cloning.
 voice = [
     "setuptools>=84.1.0",
-    "kokoro>=0.9",
-    # Kyutai Pocket TTS — CPU streaming TTS with French-first voices and voice
-    # cloning. torch is already pulled by kokoro, so this adds little weight.
+    # Kyutai Pocket TTS — CPU streaming TTS with multilingual catalog voices and
+    # voice cloning.
     "pocket-tts>=4.0.1,<5",
     "soundfile>=0.12",
     "sounddevice>=0.5",  # play_wav / record_until_silence in speech/voice_io.py
