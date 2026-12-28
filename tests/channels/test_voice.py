@@ -12,7 +12,12 @@ from unittest.mock import Mock
 import pytest
 
 from openjarvis.channels._stubs import ChannelStatus
-from openjarvis.channels.voice import VoiceChannel, VoiceState, speakable_text
+from openjarvis.channels.voice import (
+    VoiceChannel,
+    VoiceState,
+    _BargeBurstGate,
+    speakable_text,
+)
 from openjarvis.core.config import VoiceChannelConfig
 from openjarvis.speech.wake_word import WakeWordDetection
 
@@ -322,6 +327,7 @@ def test_config_section_parses(tmp_path):
         "barge_in = false\n"
         'barge_in_ack = "Oui ?"\n'
         "barge_in_timeout_seconds = 3.5\n"
+        'barge_in_phrase = "stop net"\n'
     )
     config = load_config(path=config_file)
     assert config.channel.voice.assistant_name == "Hydro"
@@ -331,9 +337,11 @@ def test_config_section_parses(tmp_path):
     assert config.channel.voice.barge_in is False
     assert config.channel.voice.barge_in_ack == "Oui ?"
     assert config.channel.voice.barge_in_timeout_seconds == pytest.approx(3.5)
+    assert config.channel.voice.barge_in_phrase == "stop net"
     assert VoiceChannelConfig().barge_in is True
     assert VoiceChannelConfig().barge_in_ack == "Yes, sir?"
     assert VoiceChannelConfig().barge_in_timeout_seconds == pytest.approx(2.0)
+    assert VoiceChannelConfig().barge_in_phrase == ""
 
 
 # ---------------------------------------------------------------------------
@@ -410,7 +418,12 @@ def test_speak_uses_streaming_when_backend_supports_it(monkeypatch):
     stream = FakeOutputStream.instances[0]
     assert stream.kwargs["samplerate"] == 24000
     assert stream.kwargs["channels"] == 1
-    assert len(stream.writes) == 2  # both chunks written
+    # First write primes the stream with silence (start-pop absorption),
+    # then both audio chunks are written.
+    assert len(stream.writes) == 3
+
+    assert stream.writes[0].shape[0] == int(24000 * 0.05)
+    assert not stream.writes[0].any()
     assert stream.closed
 
 
@@ -694,15 +707,279 @@ def test_barge_in_followup_still_accepts_prompt_speech(monkeypatch):
     assert stt.calls == 2
 
 
-def test_request_interrupt_aborts_active_output_stream(monkeypatch):
+def test_barge_in_phrase_interrupts_reply(monkeypatch):
+    """With barge_in_phrase set, the STT keyword — not the wake model —
+    cuts playback: a transcript containing the phrase aborts the reply."""
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch,
+        follow_up_seconds=15.0,
+        barge_in_phrase="ok stop",
+        stt_text="ok stop",
+    )
+    _blocking_reply_play(monkeypatch, channel, played)
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "Réponse assez longue pour être coupée net.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)
+
+    _wait_for_barge_listener(channel)
+    time.sleep(0.05)  # let the listener drain to live audio
+    # Feed at real-time pace: checks are spaced by wall-clock interval, so
+    # compressed audio would never reach the first periodic check.
+    for _ in range(14):  # ~1.1 s of speech — past the 1 s minimum window
+        capture.feed(SPEECH)
+        time.sleep(0.08)
+
+    _wait_for_listening(channel)
+    channel.disconnect()
+
+    assert played.is_set()
+    assert channel.voice_state == VoiceState.LISTENING
+    assert tts.synthesized[-1] == "Yes, sir?"
+    assert stt.calls >= 2  # utterance + at least one barge-in check
+
+
+def test_barge_in_phrase_ignores_unrelated_transcript(monkeypatch):
+    """A transcript without the phrase must not cut the reply — proof the
+    wake-word model is not consulted at all in phrase mode."""
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch,
+        follow_up_seconds=15.0,
+        barge_in_phrase="ok stop",
+        stt_text="what time is it",
+    )
+    release = threading.Event()
+
+    def gated_play(*args, **kwargs):
+        played.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr("openjarvis.speech.voice_io.play_wav", gated_play)
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "Réponse assez longue pour être parlée tout ce temps.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)
+
+    _wait_for_barge_listener(channel)
+    time.sleep(0.05)
+    # Real-time pace: the listener only evaluates checks when frames arrive,
+    # like a live microphone — compressed audio would starve them.
+    for _ in range(30):  # ~2.4 s — spans at least two STT check intervals
+        capture.feed(SPEECH)
+        time.sleep(0.08)
+    time.sleep(0.3)
+
+    assert played.is_set()
+    assert not channel._speak_abort.is_set()
+    assert stt.calls >= 2  # the barge-in STT really ran
+
+    release.set()
+    channel.disconnect()
+
+
+def test_barge_phrase_match_normalizes_transcript(monkeypatch):
+    channel, *_ = _make_channel(monkeypatch, barge_in_phrase="ok stop")
+
+    assert channel._barge_phrase_match("OK, stop.")
+    assert channel._barge_phrase_match("okay stop")
+    assert channel._barge_phrase_match("well, ok stop please")
+    assert channel._barge_phrase_match("Ok... stop!")
+    assert not channel._barge_phrase_match("book report")
+    assert not channel._barge_phrase_match("stop")
+    assert not channel._barge_phrase_match("ok google stop")
+    assert not channel._barge_phrase_match("")
+
+
+# ---------------------------------------------------------------------------
+# Barge burst gate: the user's voice must stand out from the TTS bleed
+# ---------------------------------------------------------------------------
+
+
+def _gate_frames(gate, level: int, count: int, start: float, step: float = 0.08):
+    """Feed ``count`` constant-level frames; return (flags, next_timestamp)."""
+    flags = []
+    now = start
+    for _ in range(count):
+        flags.append(gate.feed(_frame(level), now))
+        now += step
+    return flags, now
+
+
+def test_barge_burst_gate_fires_once_after_burst_ends():
+    gate = _BargeBurstGate()
+    now = 1_800_000_000.0
+    _, now = _gate_frames(gate, 400, 10, now)  # baseline seed (bleed level)
+    _, now = _gate_frames(gate, 400, 20, now)  # steady bleed never fires
+    flags, now = _gate_frames(gate, 3000, 6, now)  # ~0.5 s of user speech
+    tail, _ = _gate_frames(gate, 400, 10, now)
+    flags += tail
+
+    assert flags.count(True) == 1
+    # The fire lands ~_BARGE_BURST_QUIET_SECONDS after the last loud frame:
+    # loud frames end at offset 0.40 s, bleed resumes at 0.48 s and the first
+    # frame past 0.35 s of quiet is index 10 of the combined run.
+    assert flags.index(True) == 10
+
+
+def test_barge_burst_gate_ignores_steady_bleed():
+    gate = _BargeBurstGate()
+    now = 1_800_000_000.0
+    _, now = _gate_frames(gate, 400, 10, now)
+    flags, _ = _gate_frames(gate, 400, 80, now)  # ~6.4 s of pure bleed
+    assert not any(flags)
+
+
+def test_barge_burst_gate_ignores_single_frame_blips():
+    gate = _BargeBurstGate()
+    now = 1_800_000_000.0
+    _, now = _gate_frames(gate, 400, 10, now)
+    flags = []
+    for _ in range(8):
+        flags += _gate_frames(gate, 3000, 1, now)[0]
+        flags += _gate_frames(gate, 400, 6, now + 0.08)[0]
+        now += 7 * 0.08  # next blip lands > QUIET_SECONDS after the previous
+    assert not any(flags)
+
+
+def test_barge_burst_gate_fires_mid_burst_past_max():
+    gate = _BargeBurstGate()
+    now = 1_800_000_000.0
+    _, now = _gate_frames(gate, 400, 10, now)
+    flags, _ = _gate_frames(gate, 3000, 45, now)  # ~3.6 s continuous speech
+
+    assert flags.count(True) == 1
+    # MAX_SECONDS = 2.5: frame k fires when k * 0.08 >= 2.5, i.e. k = 32.
+    assert flags.index(True) == 32
+
+
+def test_barge_burst_gate_baseline_tracks_bleed_changes():
+    """A permanent level shift re-baselines on non-loud frames instead of
+    firing bursts forever."""
+    gate = _BargeBurstGate()
+    now = 1_800_000_000.0
+    _, now = _gate_frames(gate, 400, 10, now)
+    # Bleed jumps to 800 — still under the old threshold (max(720, 1000)),
+    # so the EMA adapts upward without a single loud frame.
+    _, now = _gate_frames(gate, 800, 80, now)
+    # 1200 sits between the old and new thresholds — must stay non-loud.
+    flags, _ = _gate_frames(gate, 1200, 30, now)
+    assert not any(flags)
+
+
+def test_barge_in_phrase_burst_check_interrupts_reply(monkeypatch):
+    """The burst gate fires an STT check right after the user stops talking —
+    proven by disabling the fixed interval, which then cannot catch anything."""
+    monkeypatch.setattr("openjarvis.channels.voice._BARGE_STT_INTERVAL_SECONDS", 60.0)
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch,
+        follow_up_seconds=15.0,
+        barge_in_phrase="ok stop",
+        stt_text="ok stop",
+    )
+    _blocking_reply_play(monkeypatch, channel, played)
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "Réponse assez longue pour être coupée net.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)
+
+    _wait_for_barge_listener(channel)
+    time.sleep(0.05)  # let the listener drain to live audio
+
+    # amp 400 = TTS bleed (seeds the baseline), amp 3000 = the user's voice.
+    # Synthetic timestamps keep the gate timing deterministic.
+    base = time.time()
+    i = 0
+    for amp, count in ((400, 15), (3000, 6), (400, 12)):
+        for _ in range(count):
+            capture.feed(_frame(amp), ts=base + i * 0.08)
+            i += 1
+
+    _wait_for_listening(channel)
+    channel.disconnect()
+
+    assert played.is_set()
+    assert channel.voice_state == VoiceState.LISTENING
+    assert tts.synthesized[-1] == "Yes, sir?"
+    assert stt.calls >= 2  # utterance + the burst-triggered barge-in check
+
+
+def test_barge_in_phrase_steady_bleed_never_checks(monkeypatch):
+    """Pure TTS-bleed levels must not fire the burst gate: with the periodic
+    interval disabled, no barge-in STT call may happen at all."""
+    monkeypatch.setattr("openjarvis.channels.voice._BARGE_STT_INTERVAL_SECONDS", 60.0)
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch,
+        follow_up_seconds=15.0,
+        barge_in_phrase="ok stop",
+        stt_text="ok stop",
+    )
+    release = threading.Event()
+
+    def gated_play(*args, **kwargs):
+        played.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr("openjarvis.speech.voice_io.play_wav", gated_play)
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "Réponse assez longue pour être parlée tout ce temps.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)
+
+    _wait_for_barge_listener(channel)
+    time.sleep(0.05)
+    base = time.time()
+    for i in range(40):  # ~3.2 s of constant bleed — seeds, then stays flat
+        capture.feed(_frame(400), ts=base + i * 0.08)
+    time.sleep(0.5)  # let the listener drain the queue
+
+    assert played.is_set()
+    assert not channel._speak_abort.is_set()
+    assert stt.calls == 1  # only the utterance transcription ran
+
+    release.set()
+    channel.disconnect()
+
+
+def test_request_interrupt_only_sets_flag_and_timestamp(monkeypatch):
+    """Barge-in must only set the flag: aborting a PortAudio stream from the
+    listener thread while the voice thread sits in a blocking ``write()``
+    can hang or crash the process. Playback loops abort their own stream."""
     channel, *_ = _make_channel(monkeypatch)
-    stream = Mock()
-    channel._active_output = stream
+    before = time.time()
 
     channel._request_interrupt()
 
     assert channel._speak_abort.is_set()
-    stream.abort.assert_called_once()
+    assert channel._interrupted_at >= before
+    assert not hasattr(channel, "_active_output")
 
 
 def test_request_interrupt_without_stream_sets_flag_and_timestamp(monkeypatch):
@@ -713,7 +990,7 @@ def test_request_interrupt_without_stream_sets_flag_and_timestamp(monkeypatch):
 
     assert channel._speak_abort.is_set()
     assert channel._interrupted_at >= before
-    assert channel._active_output is None
+    assert not hasattr(channel, "_active_output")
 
 
 def test_speak_stream_aborts_mid_playback(monkeypatch):
@@ -819,9 +1096,7 @@ def test_llm_warmup_runs_on_connect(monkeypatch):
     channel, _, _, _, _ = _make_channel(monkeypatch)
     warmed = threading.Event()
     warm_mock = Mock(side_effect=lambda config, keep_alive: warmed.set() or None)
-    monkeypatch.setattr(
-        "openjarvis.engine.preload.warm_configured_llm", warm_mock
-    )
+    monkeypatch.setattr("openjarvis.engine.preload.warm_configured_llm", warm_mock)
 
     channel.connect()
     try:
@@ -830,12 +1105,62 @@ def test_llm_warmup_runs_on_connect(monkeypatch):
         channel.disconnect()
 
 
+def test_sentence_pause_scales_with_punctuation(monkeypatch):
+    channel, *_ = _make_channel(monkeypatch, sentence_pause_ms=300)
+    assert channel._sentence_pause_seconds("First statement.") == pytest.approx(0.3)
+    assert channel._sentence_pause_seconds("Really?") == pytest.approx(0.6)
+    assert channel._sentence_pause_seconds("Trailing thought…") == pytest.approx(0.6)
+    assert channel._sentence_pause_seconds("No punctuation") == pytest.approx(0.3)
+
+
+def test_sentence_pause_disabled_by_default(monkeypatch):
+    channel, *_ = _make_channel(monkeypatch)
+    assert channel._sentence_pause_seconds("Really?") == 0.0
+
+
+def test_speak_waits_pause_between_sentences(monkeypatch):
+    """sentence_pause_ms must insert real dead air between spoken chunks."""
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch, sentence_pause_ms=300
+    )
+    waits = []
+    orig_wait = channel._speak_abort.wait
+
+    def spy_wait(timeout=None):
+        waits.append(timeout)
+        return orig_wait(timeout)
+
+    channel._speak_abort.wait = spy_wait
+    handled = threading.Event()
+
+    def handler(cm):
+        handled.set()
+        channel.send(
+            cm.conversation_id,
+            "First sentence is here. Second sentence follows it.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)
+
+    assert handled.wait(timeout=5)
+    # Both chunks must be synthesized for the inter-sentence pause to have
+    # already happened — disconnecting earlier would cut the wait short.
+    deadline = time.time() + 5
+    while len(tts.synthesized) < 2 and time.time() < deadline:
+        time.sleep(0.05)
+    channel.disconnect()
+
+    pauses = [w for w in waits if w is not None]
+    assert any(abs(w - 0.3) < 1e-6 for w in pauses)
+
+
 def test_llm_warmup_disabled_by_config(monkeypatch):
     channel, _, _, _, _ = _make_channel(monkeypatch, llm_warm=False)
     warm_mock = Mock()
-    monkeypatch.setattr(
-        "openjarvis.engine.preload.warm_configured_llm", warm_mock
-    )
+    monkeypatch.setattr("openjarvis.engine.preload.warm_configured_llm", warm_mock)
 
     channel.connect()
     assert channel.status() == ChannelStatus.CONNECTED
@@ -855,9 +1180,7 @@ def test_llm_warmup_refreshes_until_stopped(monkeypatch):
         calls.append(keep_alive)
         return "qwen3.5:9b"
 
-    monkeypatch.setattr(
-        "openjarvis.engine.preload.warm_configured_llm", fake_warm
-    )
+    monkeypatch.setattr("openjarvis.engine.preload.warm_configured_llm", fake_warm)
     # Shrink the refresh wait: fake the stop event so the first wait returns
     # immediately (not stopped) and the second one ends the loop.
     waits = []
@@ -886,9 +1209,7 @@ def test_llm_warmup_negative_keep_alive_skips_refresh(monkeypatch):
         calls.append(keep_alive)
         return "qwen3.5:9b"
 
-    monkeypatch.setattr(
-        "openjarvis.engine.preload.warm_configured_llm", fake_warm
-    )
+    monkeypatch.setattr("openjarvis.engine.preload.warm_configured_llm", fake_warm)
 
     class NeverEvent:
         def wait(self, timeout):

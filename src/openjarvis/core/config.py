@@ -1459,6 +1459,19 @@ class VoiceChannelConfig:
     # word (the normal follow_up_seconds applies to full replies). Set to 0
     # or less to reuse follow_up_seconds instead.
     barge_in_timeout_seconds: float = 2.0
+    # Pause inserted between spoken sentences, in milliseconds. 0 keeps the
+    # historical tight packing (only the ~50 ms stream-priming silence).
+    # The pause scales with the chunk's terminal punctuation: "?" and "…"
+    # take twice the base, "." and "!" take it once — questions and trailing
+    # thoughts breathe longer, like a human speaker.
+    sentence_pause_ms: int = 0
+    # Barge-in trigger phrase. Empty (default) keeps the historical behavior:
+    # the wake-word model itself cuts playback — but the TTS voice saying the
+    # assistant's name then self-interrupts the reply. Set a phrase such as
+    # "ok stop" to switch the barge-in listener to STT keyword spotting: it
+    # transcribes playback-period audio and interrupts only when the phrase
+    # is heard, so the name can be spoken freely mid-reply.
+    barge_in_phrase: str = ""
     # Global deadline for a spoken tool-confirmation answer ("Allow
     # execution of tool 'X'?"). No answer in time = refusal (fail-closed).
     confirm_timeout_seconds: float = 6.0

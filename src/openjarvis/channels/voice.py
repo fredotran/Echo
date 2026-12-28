@@ -50,6 +50,108 @@ _POST_PLAYBACK_GATE_SECONDS = 0.4
 # its first syllable, so the gate is much shorter than a full playback's.
 _BARGE_TAIL_GATE_SECONDS = 0.15
 
+# STT keyword barge-in (``barge_in_phrase`` set): playback-period audio is
+# transcribed on this interval and the reply is cut only when the phrase is
+# heard. The window must stay short enough that a quickly spoken phrase is
+# still inside it at the next check.
+_BARGE_STT_INTERVAL_SECONDS = 1.0
+_BARGE_STT_WINDOW_SECONDS = 3.0
+_BARGE_STT_MIN_SECONDS = 1.0
+_BARGE_STT_MIN_LEVEL = 300.0  # mean |int16 sample| below this is silence
+
+# Fixed-interval checks alone mostly transcribe Hydro's own voice: the mic
+# hears the TTS bleed for the whole reply, so the absolute floor above
+# cannot isolate the user. _BargeBurstGate tracks a slow EMA of the bleed
+# level and fires one extra check just after a louder burst — the user
+# talking — ends.
+_BARGE_BASELINE_SEED_FRAMES = 10  # ~0.8 s at 80 ms frames
+_BARGE_BASELINE_ALPHA = 0.05  # EMA step per frame (~1.6 s time constant)
+_BARGE_BURST_FACTOR = 1.8  # burst: level > max(factor, +margin) x baseline
+_BARGE_BURST_MARGIN = 600.0
+_BARGE_BURST_MIN_FRAMES = 2  # ~160 ms of loud frames confirms a burst
+_BARGE_BURST_QUIET_SECONDS = 0.35  # burst ends after this much non-loud audio
+_BARGE_BURST_MAX_SECONDS = 2.5  # fire mid-burst past this duration
+
+
+def _pcm_mean_abs(pcm: bytes) -> float:
+    """Mean |int16 sample| — cheap energy measure for level gating."""
+    import numpy as np
+
+    samples = np.frombuffer(pcm, dtype=np.int16)
+    if samples.size == 0:
+        return 0.0
+    return float(np.abs(samples).mean())
+
+
+def _pcm_has_level(pcm: bytes, min_mean_abs: float) -> bool:
+    """Cheap energy gate so silent windows are never sent to the STT."""
+    return _pcm_mean_abs(pcm) >= min_mean_abs
+
+
+class _BargeBurstGate:
+    """Flags the end of a user-speech burst above the TTS bleed level.
+
+    ``feed`` consumes one PCM frame and returns True a single time per
+    burst — ``_BARGE_BURST_QUIET_SECONDS`` after the last loud frame, or at
+    ``_BARGE_BURST_MAX_SECONDS`` when the burst keeps going. Until the
+    baseline is seeded (~``_BARGE_BASELINE_SEED_FRAMES`` frames), nothing
+    counts as loud and the periodic checks carry detection on their own.
+    """
+
+    def __init__(self) -> None:
+        self._baseline = 0.0
+        self._seed: Optional[List[float]] = []
+        self._loud_streak = 0
+        self._last_loud_at = 0.0
+        self._first_loud_at = 0.0
+        self._burst_active = False
+        self._burst_fired = False
+
+    def feed(self, pcm: bytes, now: float) -> bool:
+        """Consume one frame; True when a burst check is due."""
+        level = _pcm_mean_abs(pcm)
+
+        if self._seed is not None:
+            self._seed.append(level)
+            if len(self._seed) == _BARGE_BASELINE_SEED_FRAMES:
+                self._seed.sort()
+                # Lower quartile of the seed: robust to the user already
+                # talking during the first moments of playback.
+                self._baseline = self._seed[len(self._seed) // 4]
+                self._seed = None
+            return False
+
+        loud = level > max(
+            self._baseline * _BARGE_BURST_FACTOR,
+            self._baseline + _BARGE_BURST_MARGIN,
+        )
+        if loud:
+            if now - self._last_loud_at > _BARGE_BURST_QUIET_SECONDS:
+                # First loud frame after a quiet gap: a new burst candidate.
+                self._loud_streak = 0
+                self._burst_active = False
+                self._burst_fired = False
+                self._first_loud_at = now
+            self._loud_streak += 1
+            self._last_loud_at = now
+            if not self._burst_active and self._loud_streak >= _BARGE_BURST_MIN_FRAMES:
+                self._burst_active = True
+        else:
+            # Only non-burst frames may move the baseline, so the user's own
+            # voice cannot inflate the reference it is measured against.
+            self._baseline += (level - self._baseline) * _BARGE_BASELINE_ALPHA
+
+        if not self._burst_active or self._burst_fired:
+            return False
+        if (
+            now - self._last_loud_at >= _BARGE_BURST_QUIET_SECONDS
+            or now - self._first_loud_at >= _BARGE_BURST_MAX_SECONDS
+        ):
+            self._burst_fired = True
+            return True
+        return False
+
+
 # Spoken answers accepted for tool confirmations. A refusal is checked first
 # so "no, don't" can never be read as an approval; anything else — silence,
 # timeout, off-topic speech — fails closed.
@@ -158,13 +260,13 @@ class VoiceChannel(BaseChannel):
         self._thread: Optional[threading.Thread] = None
         self._playback_lock = threading.Lock()
         self._wake_lock = threading.RLock()
+        self._stt_lock = threading.Lock()
 
         # Barge-in state: while SPEAKING, a dedicated thread feeds mic frames
-        # to the wake detector; a detection sets _speak_abort and aborts the
-        # active PortAudio stream so the reply stops almost immediately.
+        # to the wake detector; a detection sets _speak_abort and the
+        # playback loops stop at their next chunk boundary.
         self._speak_abort = threading.Event()
         self._interrupted_at = 0.0
-        self._active_output: Any = None
         self._barge_thread: Optional[threading.Thread] = None
         self._barge_stop = threading.Event()
         self._barge_started_at = 0.0
@@ -196,9 +298,7 @@ class VoiceChannel(BaseChannel):
         # voice thread while the agent loop is blocked inside the handler —
         # the microphone is free because the main loop is inside
         # ``_handle_utterance`` and no barge listener runs in PROCESSING.
-        self.confirm_callback: Optional[Callable[[str], bool]] = (
-            self._confirm_tool_call
-        )
+        self.confirm_callback: Optional[Callable[[str], bool]] = self._confirm_tool_call
         self._confirm_lock = threading.Lock()
 
     # -- connection lifecycle ---------------------------------------------------
@@ -389,9 +489,11 @@ class VoiceChannel(BaseChannel):
 
     def _get_stt(self) -> Any:
         if self._stt_backend is None:
-            from openjarvis.speech._discovery import get_speech_backend
+            with self._stt_lock:
+                if self._stt_backend is None:
+                    from openjarvis.speech._discovery import get_speech_backend
 
-            self._stt_backend = get_speech_backend(self._get_config())
+                    self._stt_backend = get_speech_backend(self._get_config())
         return self._stt_backend
 
     def _get_tts(self) -> Any:
@@ -657,14 +759,20 @@ class VoiceChannel(BaseChannel):
     # -- barge-in (interrupting playback with the wake word) ----------------------
 
     def _start_barge_listener(self) -> None:
-        """Spawn the wake-word monitor that lets the user cut speech short."""
+        """Spawn the monitor that lets the user cut speech short."""
         if not self._voice_cfg.barge_in:
             return
         if self._barge_thread is not None and self._barge_thread.is_alive():
             return
         capture = self._capture
-        wake = self._wake_backend
-        if capture is None or wake is None:
+        if capture is None:
+            return
+        if self._barge_phrase():
+            # Keyword mode transcribes playback audio — it needs the STT
+            # backend, not the wake-word model.
+            if self._get_stt() is None:
+                return
+        elif self._wake_backend is None:
             return
         self._barge_started_at = time.time()
         self._barge_stop.clear()
@@ -681,7 +789,16 @@ class VoiceChannel(BaseChannel):
             thread.join(timeout=0.5)
         self._barge_thread = None
 
+    def _barge_phrase(self) -> str:
+        return (self._voice_cfg.barge_in_phrase or "").strip()
+
     def _barge_listen(self) -> None:
+        if self._barge_phrase():
+            self._barge_listen_phrase()
+        else:
+            self._barge_listen_wake()
+
+    def _barge_listen_wake(self) -> None:
         """Feed live mic frames to the wake detector until speech ends.
 
         Runs only while :attr:`VoiceState.SPEAKING`. Frames already queued
@@ -715,23 +832,110 @@ class VoiceChannel(BaseChannel):
         except Exception:
             logger.debug("Barge-in listener stopped", exc_info=True)
 
+    def _barge_listen_phrase(self) -> None:
+        """Transcribe playback-period audio and cut the reply on the phrase.
+
+        The wake-word model cannot serve when the barge-in phrase differs
+        from the assistant's name: the TTS voice saying the name is exactly
+        what used to self-interrupt replies. STT keyword spotting accepts
+        any phrase at the cost of ~one transcription per interval — the
+        same trade-off ``_transcribe`` already pays per utterance.
+        """
+        from openjarvis.speech.capture import frames_to_wav
+
+        capture = self._capture
+        stt = self._get_stt()
+        if capture is None or stt is None:
+            return
+        started_at = self._barge_started_at
+        speech_cfg = self._get_config().speech
+        language = (getattr(speech_cfg, "language", "") or "").strip() or None
+        window_bytes = int(_BARGE_STT_WINDOW_SECONDS * 16000 * 2)
+        min_bytes = int(_BARGE_STT_MIN_SECONDS * 16000 * 2)
+        buf = bytearray()
+        # First periodic check one interval after playback start — with
+        # last_check=0 the ~1 s minimum buffer would fire it immediately,
+        # making the interval meaningless for the first check.
+        last_check = started_at
+        burst_pending = False
+        gate = _BargeBurstGate()
+        try:
+            while not self._barge_stop.is_set() and self._state == VoiceState.SPEAKING:
+                try:
+                    pcm, captured_at = capture.read(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if captured_at < started_at:
+                    continue
+                buf += pcm
+                if len(buf) > window_bytes:
+                    del buf[:-window_bytes]
+                # The gate runs on capture timestamps so queued frames
+                # drained after a slow STT call keep their real spacing.
+                if gate.feed(pcm, captured_at):
+                    burst_pending = True
+                now = time.time()
+                if len(buf) < min_bytes:
+                    continue
+                if not burst_pending and now - last_check < _BARGE_STT_INTERVAL_SECONDS:
+                    continue
+                burst_pending = False
+                last_check = now
+                window = bytes(buf)
+                if not _pcm_has_level(window, _BARGE_STT_MIN_LEVEL):
+                    continue
+                try:
+                    wav = frames_to_wav([window], sample_rate=16000)
+                    result = stt.transcribe(wav, format="wav", language=language)
+                    text = getattr(result, "text", "") or ""
+                except Exception:
+                    logger.debug("Barge-in STT check failed", exc_info=True)
+                    continue
+                if self._barge_phrase_match(text):
+                    logger.info(
+                        "Barge-in: phrase heard during playback (%r)",
+                        text.strip(),
+                    )
+                    self._request_interrupt()
+                    return
+        except Exception:
+            logger.debug("Barge-in listener stopped", exc_info=True)
+
+    def _barge_phrase_match(self, text: str) -> bool:
+        """True when ``text`` contains the barge-in phrase as whole words.
+
+        Normalization lowercases, strips punctuation and maps the common
+        Whisper spelling "okay" onto "ok", so "OK, stop." and "okay stop"
+        both match a configured "ok stop". The space-padded substring check
+        keeps matches contiguous and word-boundaried ("book report" cannot
+        fire "ok stop").
+        """
+        phrase = self._barge_phrase()
+        if not phrase or not text:
+            return False
+
+        def norm(value: str) -> str:
+            value = re.sub(r"[^a-z0-9\s]", " ", value.lower())
+            value = re.sub(r"\s+", " ", value)
+            return re.sub(r"\bokay\b", "ok", value)
+
+        return f" {norm(phrase)} " in f" {norm(text)} "
+
     def _request_interrupt(self) -> None:
         """Cut the current utterance as soon as possible.
 
         Sets the abort flag polled by the playback loops — ``play_wav``
         notices it at the next ~100 ms chunk boundary and discards its
-        buffer on close — and aborts the active streaming ``OutputStream``
-        immediately. ``_interrupted_at`` anchors the post-playback input
-        gate to the moment the audio actually stopped.
+        buffer on close, and the streaming path stops between generated
+        chunks. The PortAudio stream itself is only aborted by the thread
+        that owns it: calling ``abort()`` from this listener while another
+        thread sits inside a blocking ``write()`` can hang or crash the
+        process, so the flag alone carries the interrupt (~one chunk of
+        latency). ``_interrupted_at`` anchors the post-playback input gate
+        to the moment the audio actually stopped.
         """
         self._speak_abort.set()
         self._interrupted_at = time.time()
-        stream = self._active_output
-        if stream is not None:
-            try:
-                stream.abort()
-            except Exception:
-                logger.debug("Barge-in stream abort failed", exc_info=True)
 
     # -- speech in/out ------------------------------------------------------------
 
@@ -788,9 +992,8 @@ class VoiceChannel(BaseChannel):
             synth_kwargs["voice_id"] = voice_id
 
         stream_fn = getattr(tts, "synthesize_stream", None)
-        for chunk in split_for_speech(speakable_text(text)):
-            if not chunk:
-                continue
+        chunks = [c for c in split_for_speech(speakable_text(text)) if c]
+        for index, chunk in enumerate(chunks):
             if self._speak_abort.is_set():
                 break
             if stream_fn is not None:
@@ -807,6 +1010,13 @@ class VoiceChannel(BaseChannel):
                     device=output_device,
                     abort_event=self._speak_abort,
                 )
+            # Punctuation-aware breathing room between sentences. Dead air,
+            # not synthesized silence — the TTS never sees it. The wait is
+            # abort-aware so a barge-in still cuts instantly during a pause.
+            if index < len(chunks) - 1:
+                pause = self._sentence_pause_seconds(chunk)
+                if pause > 0:
+                    self._speak_abort.wait(pause)
 
     def _speak_chunk_stream(
         self,
@@ -842,20 +1052,24 @@ class VoiceChannel(BaseChannel):
                 dtype="float32",
                 device=output_device,
             ) as out:
-                self._active_output = out
                 try:
+                    # Prime the fresh stream with ~50 ms of silence: opening a
+                    # new PortAudio stream can emit a start pop on some drivers
+                    # (codec unmute / buffer prime) right as the first real
+                    # samples play — absorb it under silence instead.
+                    import numpy as np
+
+                    out.write(np.zeros(int(sample_rate * 0.05), dtype="float32"))
                     for pcm in chunks:
                         if self._speak_abort.is_set():
                             break
                         out.write(pcm)
                 except Exception:
-                    # An abort from another thread can surface as a PortAudio
-                    # error on the blocked write; anything else is a real
-                    # playback failure and must propagate.
+                    # A playback failure propagates; the abort path exits
+                    # through the flag check above, not an exception.
                     if not self._speak_abort.is_set():
                         raise
                 finally:
-                    self._active_output = None
                     if self._speak_abort.is_set():
                         try:
                             out.abort()
@@ -894,9 +1108,28 @@ class VoiceChannel(BaseChannel):
         try:
             with self._playback_lock:
                 self._speak(text)
+            # Streamed sentences arrive back to back when the LLM is fast;
+            # keep the same human rhythm the chunk loop gives blocking
+            # replies — scaled by this sentence's own terminal punctuation.
+            pause = self._sentence_pause_seconds(text)
+            if pause > 0 and not self._speak_abort.is_set():
+                self._speak_abort.wait(pause)
         except Exception:
             logger.exception("Streamed speech failed")
         return not self._speak_abort.is_set()
+
+    def _sentence_pause_seconds(self, chunk: str) -> float:
+        """Trailing pause for a spoken chunk, scaled by terminal punctuation.
+
+        ``sentence_pause_ms`` is the base for a plain period; "?" and "…"
+        take twice it. 0 disables pauses entirely.
+        """
+        ms = float(getattr(self._voice_cfg, "sentence_pause_ms", 0) or 0)
+        if ms <= 0:
+            return 0.0
+        if chunk.rstrip().endswith(("?", "…")):
+            return ms * 2.0 / 1000.0
+        return ms / 1000.0
 
     def _beep(self) -> None:
         """Short acknowledgement tone after a wake word detection."""
