@@ -103,7 +103,14 @@ class TextToSpeechTool(BaseTool):
             )
 
         backend_cls = TTSRegistry.get(backend_key)
-        backend = backend_cls()
+        try:
+            from openjarvis.core.config import load_config
+            from openjarvis.speech._tts_discovery import backend_kwargs
+
+            config = load_config()
+        except Exception:
+            config = None
+        backend = backend_cls(**backend_kwargs(backend_key, config))
 
         # Only forward parameters the caller (or config) actually set. Passing
         # voice_id="" or speed=1.0 unconditionally overrides each backend's own

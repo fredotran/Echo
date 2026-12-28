@@ -66,6 +66,9 @@ class PocketTTSBackend(TTSBackend):
         default_language: str = "english",
         max_cached_models: int = 2,
         max_cached_voices: int = 8,
+        temp: float | None = None,
+        sampler_decode_steps: int = 0,
+        quantize: bool = False,
     ) -> None:
         if max_cached_models < 1:
             raise ValueError("max_cached_models must be at least 1")
@@ -74,6 +77,13 @@ class PocketTTSBackend(TTSBackend):
         self._default_language = default_language
         self._max_cached_models = max_cached_models
         self._max_cached_voices = max_cached_voices
+        # Generation knobs are baked into the model at load time upstream;
+        # they apply to every cached language model this backend serves.
+        self._temp = temp if temp is not None and temp > 0 else None
+        self._sampler_decode_steps = (
+            sampler_decode_steps if sampler_decode_steps > 0 else 0
+        )
+        self._quantize = quantize
         self._models: OrderedDict[str, Any] = OrderedDict()
         self._voice_states: OrderedDict[Tuple[int, str], Any] = OrderedDict()
         # Generation is documented as not thread-safe by upstream; inference
@@ -108,7 +118,14 @@ class PocketTTSBackend(TTSBackend):
                     "Install with: pip install pocket-tts"
                 ) from exc
             try:
-                model = TTSModel.load_model(language=language)
+                load_kwargs: Dict[str, Any] = {}
+                if self._temp is not None:
+                    load_kwargs["temp"] = self._temp
+                if self._sampler_decode_steps:
+                    load_kwargs["sampler_decode_steps"] = self._sampler_decode_steps
+                if self._quantize:
+                    load_kwargs["quantize"] = True
+                model = TTSModel.load_model(language=language, **load_kwargs)
             except Exception as exc:
                 raise RuntimeError(
                     f"Failed to load Pocket TTS model for language {language!r}: {exc}"

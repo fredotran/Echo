@@ -64,7 +64,7 @@ def _check_dependencies(console: Console) -> bool:
         from openjarvis.speech._tts_discovery import get_tts_backend, voice_preferences
 
         preferred, voice_id, _ = voice_preferences(config)
-        tts = get_tts_backend(preferred, attempted=set())
+        tts = get_tts_backend(preferred, config=config, attempted=set())
         tts_ok = tts is not None
         if tts:
             tts_detail = f"{getattr(tts, 'backend_id', '?')} ({voice_id})"

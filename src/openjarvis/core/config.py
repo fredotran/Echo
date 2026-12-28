@@ -1757,6 +1757,18 @@ class SpeechConfig:
     tts_backend: str = "kokoro"
     voice_id: str = "bm_george"
     voice_speed: float = 1.0
+    # pocket_tts quality knobs — ignored by other TTS backends.
+    # ``tts_model`` selects the model variant used for voices without a
+    # language mapping, e.g. "english_18m_refl_2026-10"; empty keeps the
+    # per-language default. ``tts_temperature`` 0 keeps the model default
+    # (0.3); higher adds prosodic variation at some stability cost.
+    # ``tts_decode_steps`` 0 keeps the default (1); more LSD steps can
+    # improve quality but slow synthesis. ``tts_quantize`` applies int8
+    # quantization to the transformer (~48% less RAM, ~27% faster upstream).
+    tts_model: str = ""
+    tts_temperature: float = 0.0
+    tts_decode_steps: int = 0
+    tts_quantize: bool = False
     # faster-whisper decode width; 1 (greedy) is ~2-3x faster with little
     # accuracy loss on short voice commands. 0/empty keeps the backend default.
     beam_size: int = 5

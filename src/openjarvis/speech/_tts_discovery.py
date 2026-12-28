@@ -37,15 +37,41 @@ def default_voice_for(backend_id: str) -> str:
     return BACKEND_DEFAULT_VOICE.get(backend_id, "")
 
 
+def backend_kwargs(
+    key: str, config: Optional["JarvisConfig"]
+) -> dict[str, Any]:
+    """Backend-specific constructor kwargs resolved from *config*.
+
+    Currently only pocket_tts consumes ``speech.tts_*`` knobs; every other
+    backend gets ``{}`` and is built with its own defaults.
+    """
+    if key == "pocket_tts" and config is not None:
+        speech = getattr(config, "speech", None)
+        if speech is not None:
+            return {
+                "default_language": (
+                    getattr(speech, "tts_model", "") or "english"
+                ),
+                "temp": getattr(speech, "tts_temperature", 0.0) or None,
+                "sampler_decode_steps": int(
+                    getattr(speech, "tts_decode_steps", 0) or 0
+                ),
+                "quantize": bool(getattr(speech, "tts_quantize", False)),
+            }
+    return {}
+
+
 def get_tts_backend(
     preferred: str = "",
     *,
+    config: Optional["JarvisConfig"] = None,
     attempted: Optional[set[str]] = None,
 ) -> Optional[Any]:
     """Return the first healthy TTS backend, preferring *preferred*.
 
     ``attempted`` lets a caller carry state across calls so a backend that
-    already failed is not retried; it is mutated in place.
+    already failed is not retried; it is mutated in place. ``config`` feeds
+    backend-specific options (currently only pocket_tts quality knobs).
     """
     # Import triggers built-in backend registration only when voice output is
     # actually requested.
@@ -61,7 +87,7 @@ def get_tts_backend(
         if not TTSRegistry.contains(key):
             continue
         try:
-            candidate = TTSRegistry.get(key)()
+            candidate = TTSRegistry.get(key)(**backend_kwargs(key, config))
             if candidate.health():
                 return candidate
         except Exception:
@@ -83,6 +109,7 @@ def voice_preferences(config: "JarvisConfig") -> tuple[str, str, float]:
 __all__ = [
     "BACKEND_DEFAULT_VOICE",
     "TTS_BACKEND_ORDER",
+    "backend_kwargs",
     "default_voice_for",
     "get_tts_backend",
     "voice_preferences",

@@ -505,7 +505,9 @@ class VoiceChannel(BaseChannel):
 
             preferred, _, _ = voice_preferences(self._get_config())
             self._tts_backend = get_tts_backend(
-                preferred, attempted=self._tts_attempted
+                preferred,
+                config=self._get_config(),
+                attempted=self._tts_attempted,
             )
         return self._tts_backend
 

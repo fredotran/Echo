@@ -35,6 +35,7 @@ class FakeTensor:
 class FakeModel:
     sample_rate = 24000
     load_count = 0
+    load_kwargs = []
 
     def __init__(self, language):
         self.language = language
@@ -44,6 +45,7 @@ class FakeModel:
     @classmethod
     def load_model(cls, language=None, **kwargs):
         cls.load_count += 1
+        cls.load_kwargs.append(kwargs)
         return cls(language or "english")
 
     def get_state_for_audio_prompt(self, voice):
@@ -62,6 +64,7 @@ class FakeModel:
 
 def _fake_package(monkeypatch) -> None:
     FakeModel.load_count = 0
+    FakeModel.load_kwargs = []
     fake = types.SimpleNamespace(TTSModel=FakeModel)
     monkeypatch.setitem(sys.modules, "pocket_tts", fake)
 
@@ -182,3 +185,58 @@ def test_available_voices_covers_languages(backend):
     voices = backend.available_voices()
     for voice in ("estelle", "giovanni", "lola", "juergen", "rafael", "alba"):
         assert voice in voices
+
+
+def test_generation_knobs_reach_load_model(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    backend = PocketTTSBackend(
+        temp=0.5, sampler_decode_steps=4, quantize=True
+    )
+    backend.synthesize("hello", voice_id="alba")
+    assert FakeModel.load_kwargs == [
+        {"temp": 0.5, "sampler_decode_steps": 4, "quantize": True}
+    ]
+
+
+def test_default_knobs_pass_nothing_extra(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    backend = PocketTTSBackend()
+    backend.synthesize("hello", voice_id="alba")
+    assert FakeModel.load_kwargs == [{}]
+
+
+def test_nonpositive_knobs_fall_back_to_defaults(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    backend = PocketTTSBackend(temp=0.0, sampler_decode_steps=-2)
+    backend.synthesize("hello", voice_id="alba")
+    assert FakeModel.load_kwargs == [{}]
+
+
+def test_discovery_passes_speech_config_knobs(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech._tts_discovery import get_tts_backend
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    # conftest wipes the registry per test; re-register like test_registered.
+    TTSRegistry.register_value("pocket_tts", PocketTTSBackend)
+
+    speech = types.SimpleNamespace(
+        tts_model="english_18m_refl_2026-10",
+        tts_temperature=0.45,
+        tts_decode_steps=2,
+        tts_quantize=True,
+    )
+    config = types.SimpleNamespace(speech=speech)
+    backend = get_tts_backend("pocket_tts", config=config, attempted=set())
+
+    assert backend is not None
+    assert backend._default_language == "english_18m_refl_2026-10"
+    assert backend._temp == 0.45
+    assert backend._sampler_decode_steps == 2
+    assert backend._quantize is True
