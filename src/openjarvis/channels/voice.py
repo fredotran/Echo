@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import random
 import re
 import threading
 import time
@@ -73,6 +74,26 @@ _SPEECH_WRITE_SECONDS = 0.1
 
 # Sentinel closing an item's step queue once its producer is done.
 _SPEECH_STEPS_END = object()
+
+# Always-listening idle (``always_listening``): once the session is active,
+# IDLE no longer waits for the wake word — sustained speech above the
+# threshold for this long starts a turn directly. The window rejects
+# clicks and bumps; it must stay below ``preroll_seconds`` so the speech
+# onset is still buffered when the turn begins.
+_IDLE_SPEECH_CONFIRM_SECONDS = 0.4
+
+# Startup greeting (``startup_greeting``): Hydro says hello once the channel
+# is up, then offers help with one of these phrases picked at random.
+_GREETING_HELP_PHRASES = (
+    "How can I help you?",
+    "What can I do for you?",
+    "How may I assist you?",
+    "What do you need, sir?",
+    "How can I be of service?",
+    "What would you like to do?",
+    "At your service. What do you need?",
+    "Ready when you are. What can I do for you?",
+)
 
 # Fixed-interval checks alone mostly transcribe Hydro's own voice: the mic
 # hears the TTS bleed for the whole reply, so the absolute floor above
@@ -462,6 +483,11 @@ class VoiceChannel(BaseChannel):
         self._follow_up = False
         self._follow_up_barged = False
         self._turn_barged = False
+        # ``always_listening``: the wake word only activates the session —
+        # the first _begin_listening flips this and IDLE switches from
+        # wake-word gating to plain speech detection until disconnect.
+        self._session_active = False
+        self._idle_speech_frames = 0
 
         # Progressive speech: while an utterance is being handled this holds
         # a callable that speaks each LLM-streamed sentence as it completes.
@@ -491,6 +517,8 @@ class VoiceChannel(BaseChannel):
         self._start_error = None
         self._status = ChannelStatus.CONNECTING
         self._state = VoiceState.IDLE
+        self._session_active = False
+        self._idle_speech_frames = 0
         self._thread = threading.Thread(
             target=self._run, name="voice-channel", daemon=True
         )
@@ -799,6 +827,43 @@ class VoiceChannel(BaseChannel):
 
     # -- the always-on loop -------------------------------------------------------
 
+    def _greeting_text(self) -> str:
+        """Startup greeting: a hello plus one random offer of help."""
+        return f"Hello Sir. {random.choice(_GREETING_HELP_PHRASES)}"
+
+    def _greet(self) -> None:
+        """Speak the startup greeting once, then return to idle.
+
+        Runs the same SPEAKING cycle as a reply — barge listener armed, mic
+        gated on the tail — but skips the turn bookkeeping: there is no
+        follow-up window and no "Yes, sir?" ack after an interrupt, the
+        loop simply goes back to waiting for the wake word.
+        """
+        if self._speech_stop.is_set():
+            return
+        try:
+            self._set_state(VoiceState.SPEAKING)
+            self._speak_abort.clear()
+            self._start_barge_listener()
+            self._speak(self._greeting_text())
+            self._wait_speech_idle()
+        except Exception:
+            logger.debug("Startup greeting failed", exc_info=True)
+        finally:
+            interrupted = self._speak_abort.is_set()
+            self._stop_barge_listener()
+            self._speak_abort.clear()
+            if interrupted:
+                remaining = (
+                    self._interrupted_at + _BARGE_TAIL_GATE_SECONDS - time.time()
+                )
+                if remaining > 0:
+                    self._gate_input(remaining)
+            else:
+                self._gate_input(self._post_playback_gate_seconds())
+            self._turn_barged = False
+            self._set_state(VoiceState.IDLE)
+
     def _run(self) -> None:
         capture = None
         try:
@@ -824,6 +889,8 @@ class VoiceChannel(BaseChannel):
             "Voice channel listening for the wake word (%s)",
             self._voice_cfg.assistant_name,
         )
+        if self._voice_cfg.startup_greeting:
+            self._greet()
         try:
             while not self._stop_event.is_set():
                 if (
@@ -854,6 +921,9 @@ class VoiceChannel(BaseChannel):
 
     def _feed_idle(self, pcm: bytes) -> None:
         self._preroll.append(pcm)
+        if self._session_active and self._voice_cfg.always_listening:
+            self._feed_idle_speech(pcm)
+            return
         wake = self._get_wake()
         try:
             with self._wake_lock:
@@ -874,6 +944,34 @@ class VoiceChannel(BaseChannel):
         if self._voice_cfg.acknowledgement_beep:
             self._beep()
             self._gate_input(0.25)
+
+    def _feed_idle_speech(self, pcm: bytes) -> None:
+        """Always-listening idle: sustained speech starts a turn directly.
+
+        Runs instead of the wake-word detector once ``_session_active`` —
+        the wake word is only needed to activate the session. The confirm
+        window rejects clicks and bumps; the preroll already holds the
+        speech onset for the utterance.
+        """
+        from openjarvis.speech.capture import pcm_rms
+
+        threshold = (
+            self._voice_cfg.idle_speech_threshold or self._voice_cfg.silence_threshold
+        )
+        if pcm_rms(pcm) > threshold:
+            self._idle_speech_frames += 1
+            if (
+                self._idle_speech_frames * self._frame_seconds
+                >= _IDLE_SPEECH_CONFIRM_SECONDS
+            ):
+                self._idle_speech_frames = 0
+                self._begin_listening(follow_up=False)
+                # The confirming frames already count as speech — without
+                # this the no-speech startup timeout could discard a fast
+                # command before its first post-trigger frame arrives.
+                self._speech_started = True
+        else:
+            self._idle_speech_frames = 0
 
     def _feed_listening(self, pcm: bytes) -> None:
         from openjarvis.speech.capture import pcm_rms
@@ -910,6 +1008,8 @@ class VoiceChannel(BaseChannel):
             self._handle_utterance(frames)
 
     def _begin_listening(self, *, follow_up: bool, barged: bool = False) -> None:
+        self._session_active = True
+        self._idle_speech_frames = 0
         self._utterance = [] if follow_up else list(self._preroll)
         self._preroll.clear()
         self._utterance_started_at = time.monotonic()
@@ -927,6 +1027,7 @@ class VoiceChannel(BaseChannel):
             logger.debug("Wake reset failed", exc_info=True)
         self._follow_up = False
         self._follow_up_barged = False
+        self._idle_speech_frames = 0
         self._set_state(VoiceState.IDLE)
 
     def _handle_utterance(self, frames: List[bytes]) -> None:

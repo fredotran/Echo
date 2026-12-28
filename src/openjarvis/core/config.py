@@ -1498,6 +1498,22 @@ class VoiceChannelConfig:
     # Global deadline for a spoken tool-confirmation answer ("Allow
     # execution of tool 'X'?"). No answer in time = refusal (fail-closed).
     confirm_timeout_seconds: float = 6.0
+    # Greet once when the channel comes up: "Hello Sir." plus a random
+    # offer of help, spoken through the normal TTS voice. The greeting can
+    # be cut short like any reply (wake word / barge-in phrase); set false
+    # to start listening silently.
+    startup_greeting: bool = True
+    # Once the session is activated (the first wake-word detection), idle no
+    # longer requires the wake word: any speech sustained for ~0.4 s starts
+    # a turn directly, so Hydro stays in conversation without repeating
+    # "hydro". The wake word is only needed once per connect(). Set false
+    # to keep wake-gated idle after every turn.
+    always_listening: bool = False
+    # RMS threshold for the always-listening speech trigger; 0 reuses
+    # silence_threshold. Raise it (e.g. 1000-1500) in noisy rooms so fans,
+    # TVs or distant voices don't open turns — each false trigger costs one
+    # STT transcription.
+    idle_speech_threshold: int = 0
     # Preload the chat LLM into memory while Hydro idles, and refresh it so
     # Ollama's idle eviction (5 min by default) never cold-starts a voice turn.
     # The model is read from [intelligence] at startup — changing model_chat
@@ -1754,7 +1770,9 @@ class OperatorsConfig:
 class SpeechConfig:
     """Speech-to-text settings."""
 
-    backend: str = "auto"  # "auto", "faster-whisper", "sherpa-onnx", "openai", "deepgram"
+    backend: str = (
+        "auto"  # "auto", "faster-whisper", "sherpa-onnx", "openai", "deepgram"
+    )
     # Backend-specific model id: Whisper size for faster-whisper, model dir
     # name/path under ~/.openjarvis/models/ for sherpa-onnx.
     model: str = "base"

@@ -106,6 +106,9 @@ def _voice_config(**overrides) -> VoiceChannelConfig:
         "startup_timeout_seconds": 1.0,
         "acknowledgement_beep": False,
         "follow_up_seconds": 0.0,
+        # Tests opt into the startup greeting explicitly — every connect()
+        # would otherwise spend a TTS turn saying hello first.
+        "startup_greeting": False,
     }
     defaults.update(overrides)
     return VoiceChannelConfig(**defaults)
@@ -183,6 +186,48 @@ def test_full_turn_end_to_end(monkeypatch):
     assert capture.stopped
 
 
+def test_startup_greeting_spoken_on_connect(monkeypatch):
+    """startup_greeting says hello + a random help offer once at connect,
+    then the channel goes back to waiting for the wake word."""
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch, startup_greeting=True
+    )
+    channel.connect()
+
+    # The greeting runs on the voice thread: IDLE is only restored by
+    # _greet's finally block, so state==IDLE + synthesized audio means the
+    # whole greeting cycle completed.
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if (
+            tts.synthesized
+            and played.is_set()
+            and channel.voice_state == VoiceState.IDLE
+        ):
+            break
+        time.sleep(0.02)
+    else:
+        pytest.fail("startup greeting never completed")
+
+    channel.disconnect()
+
+    from openjarvis.channels.voice import _GREETING_HELP_PHRASES
+
+    spoken = " ".join(tts.synthesized)
+    assert "Hello Sir" in spoken
+    assert any(phrase in spoken for phrase in _GREETING_HELP_PHRASES)
+    assert channel.voice_state == VoiceState.IDLE
+    assert stt.calls == 0  # a greeting is not a turn — nothing transcribed
+
+
+def test_no_startup_greeting_when_disabled(monkeypatch):
+    channel, capture, stt, tts, played = _make_channel(monkeypatch)
+    channel.connect()
+    time.sleep(0.3)
+    channel.disconnect()
+    assert tts.synthesized == []
+
+
 def test_wake_word_stripped_from_transcript(monkeypatch):
     channel, capture, stt, _, _ = _make_channel(
         monkeypatch, stt_text="Hydro, allume la lumière"
@@ -220,6 +265,58 @@ def test_no_detection_without_wake_word(monkeypatch):
     time.sleep(0.5)
     channel.disconnect()
     assert stt.calls == 0
+
+
+def test_always_listening_skips_wake_after_first_activation(monkeypatch):
+    """always_listening: the wake word activates the session once; idle then
+    exits on sustained speech alone — no second "hydro" needed."""
+    channel, capture, stt, _, _ = _make_channel(monkeypatch, always_listening=True)
+    received = []
+    channel.on_message(lambda cm: received.append(cm))
+    channel.connect()
+
+    # Before the first wake the idle loop is still wake-gated: loud speech
+    # alone must not open a turn.
+    for _ in range(10):
+        capture.feed(SPEECH)
+    time.sleep(0.5)
+    assert stt.calls == 0
+    assert channel.voice_state == VoiceState.IDLE
+
+    # First activation still needs the wake marker.
+    _scripted_turn(capture)
+    deadline = time.time() + 5
+    while not received and time.time() < deadline:
+        time.sleep(0.02)
+    assert len(received) == 1
+    # follow_up_seconds=0 -> _enter_idle right after the turn; wait for the
+    # bookkeeping to land back in IDLE before feeding the next utterance.
+    deadline = time.time() + 5
+    while channel.voice_state != VoiceState.IDLE and time.time() < deadline:
+        time.sleep(0.02)
+    assert channel.voice_state == VoiceState.IDLE
+
+    # A short blip below the ~0.4 s confirm window must not open a turn.
+    for _ in range(3):
+        capture.feed(SPEECH)
+    for _ in range(3):
+        capture.feed(SILENCE)
+    time.sleep(0.4)
+    assert channel.voice_state == VoiceState.IDLE
+    assert stt.calls == 1
+
+    # Sustained speech — no WAKE frame — opens the next turn by itself.
+    for _ in range(8):
+        capture.feed(SPEECH)
+    for _ in range(4):
+        capture.feed(SILENCE)
+    deadline = time.time() + 5
+    while len(received) < 2 and time.time() < deadline:
+        time.sleep(0.02)
+    channel.disconnect()
+
+    assert len(received) == 2
+    assert stt.calls == 2
 
 
 def test_input_gated_after_playback(monkeypatch):
@@ -328,6 +425,9 @@ def test_config_section_parses(tmp_path):
         "barge_in_ack_semitones = -2.5\n"
         "barge_in_timeout_seconds = 3.5\n"
         'barge_in_phrase = "stop net"\n'
+        "startup_greeting = false\n"
+        "always_listening = true\n"
+        "idle_speech_threshold = 1200\n"
     )
     config = load_config(path=config_file)
     assert config.channel.voice.assistant_name == "Hydro"
@@ -339,11 +439,17 @@ def test_config_section_parses(tmp_path):
     assert config.channel.voice.barge_in_ack_semitones == pytest.approx(-2.5)
     assert config.channel.voice.barge_in_timeout_seconds == pytest.approx(3.5)
     assert config.channel.voice.barge_in_phrase == "stop net"
+    assert config.channel.voice.startup_greeting is False
+    assert config.channel.voice.always_listening is True
+    assert config.channel.voice.idle_speech_threshold == 1200
     assert VoiceChannelConfig().barge_in is True
     assert VoiceChannelConfig().barge_in_ack == "Yes, sir?"
     assert VoiceChannelConfig().barge_in_ack_semitones == 0.0
     assert VoiceChannelConfig().barge_in_timeout_seconds == pytest.approx(2.0)
     assert VoiceChannelConfig().barge_in_phrase == ""
+    assert VoiceChannelConfig().startup_greeting is True
+    assert VoiceChannelConfig().always_listening is False
+    assert VoiceChannelConfig().idle_speech_threshold == 0
 
 
 def test_config_barge_in_phrase_accepts_list(tmp_path):

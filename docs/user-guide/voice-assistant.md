@@ -108,6 +108,12 @@ barge_in_phrase = ""        # e.g. "ok stop" — STT keyword barge-in instead
 barge_in_ack = "Yes, sir?"  # spoken ack after a barge-in; "" to disable
 barge_in_ack_semitones = 0.0  # pitch shift on the ack only — negative is
                             # deeper (-2 ≈ two semitones down), duration kept
+startup_greeting = true       # "Hello Sir." + a random offer of help at
+                            # startup; interruptible like any reply
+always_listening = false      # after the first wake, sustained speech opens
+                            # a turn — no need to repeat the wake word
+idle_speech_threshold = 0     # 0 = reuse silence_threshold; raise in noisy
+                            # rooms so background sound can't open turns
 barge_in_timeout_seconds = 2.0  # max wait for your answer after the ack
 sentence_pause_ms = 0       # pause between spoken sentences ("?"/"…" take 2x)
 post_playback_gate_seconds = 0.4  # mic muted this long after speech ends —
@@ -186,6 +192,12 @@ text channels.
 
 ## Behavior notes
 
+- **Startup greeting.** With `startup_greeting = true` (the default), Hydro
+  says "Hello Sir." plus a randomly chosen offer of help as soon as the
+  channel comes up, then waits for the wake word. The greeting goes through
+  the normal TTS voice and can be cut short like any reply; there is no
+  follow-up window or "Yes, sir?" ack after it — the loop just returns to
+  idle.
 - **No self-triggering.** While Hydro speaks, the microphone is owned by the
   barge-in listener and frames captured during playback are discarded by
   timestamp, so the assistant cannot answer its own voice. The same gating
@@ -223,6 +235,14 @@ text channels.
   spoken acknowledgement.
 - **Follow-ups.** After a reply you have `follow_up_seconds` to answer back
   without repeating the wake word.
+- **Always listening.** With `always_listening = true`, the wake word only
+  activates the session: the first wake detection flips idle into speech
+  detection, and every return to idle — after a reply, a timeout, or an
+  empty transcript — listens for sustained speech (~0.4 s above
+  `idle_speech_threshold`, or `silence_threshold` when unset) instead of
+  the wake word. The wake word is only needed once per `connect()`. Each
+  false trigger costs one STT transcription, so raise
+  `idle_speech_threshold` (e.g. `1000`–`1500`) in noisy rooms.
 - **Acknowledgement.** A short beep confirms the wake word was heard; set
   `acknowledgement_beep = false` to disable it.
 - **Speech pipeline.** Replies are split into sentences that queue on a
