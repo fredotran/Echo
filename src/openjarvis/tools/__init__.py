@@ -51,6 +51,7 @@ _BUILTIN_TOOL_MODULES = (
     "browser_axtree",
     "proactive_tools",
     "managed_agent",
+    "devin_launch",
 )
 
 for _name in _BUILTIN_TOOL_MODULES:

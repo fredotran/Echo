@@ -1,0 +1,199 @@
+"""Devin CLI launch tool — gated start of bypass-mode coding sessions.
+
+Managed agents (e.g. Coder) prepare tasks with ``devin-task prepare`` but can
+never launch them: this tool is listed in ``[security] confirm_tools`` and
+fails closed on background ticks, so the only path that reaches Devin's
+``--permission-mode dangerous`` is an interactive turn with a real voice/TTY
+confirmation.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any, Optional
+
+from openjarvis.core.registry import ToolRegistry
+from openjarvis.core.types import ToolResult
+from openjarvis.tools._stubs import BaseTool, ToolSpec
+
+logger = logging.getLogger(__name__)
+
+_DEVIN_TASK = os.environ.get(
+    "DEVIN_TASK_BIN",
+    str(Path.home() / ".local" / "bin" / "devin-task"),
+)
+_TASKS_ROOT = Path(
+    os.environ.get("DEVIN_TASKS_ROOT", str(Path.home() / "Code" / ".devin-tasks"))
+)
+_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_START_TIMEOUT = 20.0
+
+
+def _task_dir(task_id: str) -> Optional[Path]:
+    if not _ID_RE.match(task_id):
+        return None
+    d = _TASKS_ROOT / task_id
+    return d if d.is_dir() else None
+
+
+def _read_meta(task_dir: Path) -> dict:
+    try:
+        return json.loads((task_dir / "meta.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _status(task_dir: Path) -> str:
+    status_file = task_dir / "status"
+    if not status_file.exists():
+        return "unknown"
+    return status_file.read_text().strip()
+
+
+@ToolRegistry.register("devin_launch")
+class DevinLaunchTool(BaseTool):
+    """Launch a prepared Devin CLI session (bypass permissions) for a task."""
+
+    tool_id = "devin_launch"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name="devin_launch",
+            description=(
+                "Launch a prepared Devin CLI coding session in bypass "
+                "permission mode. The task must have been prepared beforehand "
+                "(devin-task prepare / Coder agent) and be in 'prepared' state. "
+                "Returns the task id; the session then runs asynchronously — "
+                "poll with devin-task status or the DevinWatch agent."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": (
+                            "Task id printed by `devin-task prepare`, e.g. "
+                            "'20261228-233504-my-repo'."
+                        ),
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": (
+                            "Optional Devin model override (family slug, alias "
+                            "or UID, e.g. 'swe-2-1-max'). Omit for the account "
+                            "default. Free tiers: swe-2-1, swe-2, swe-2-flash "
+                            "base variants — avoid '-lightning'/'-priority'."
+                        ),
+                    },
+                },
+                "required": ["task_id"],
+            },
+            category="system",
+            requires_confirmation=True,
+            timeout_seconds=_START_TIMEOUT,
+        )
+
+    def confirmation_prompt(self, **params: Any) -> str:
+        task_id = str(params.get("task_id", ""))
+        d = _task_dir(task_id)
+        meta = _read_meta(d) if d else {}
+        repo = meta.get("repo") or "unknown repo"
+        logger.debug("devin_launch: asking confirmation for task %r", task_id)
+        return (
+            f"Launch a Devin CLI session in BYPASS permission mode on "
+            f"'{repo}' for task '{task_id}'? Devin will run with full "
+            f"autonomy — no further confirmations inside the session."
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        task_id = str(params.get("task_id", "")).strip()
+        if not task_id:
+            return ToolResult(
+                tool_name="devin_launch",
+                content="No task_id provided.",
+                success=False,
+            )
+        d = _task_dir(task_id)
+        if d is None:
+            logger.warning("devin_launch: rejected unknown/invalid task id %r", task_id)
+            return ToolResult(
+                tool_name="devin_launch",
+                content=f"Unknown or invalid devin task id: {task_id!r}",
+                success=False,
+            )
+        st = _status(d)
+        if st != "prepared":
+            logger.warning(
+                "devin_launch: task %r is '%s', not 'prepared' — refusing",
+                task_id,
+                st,
+            )
+            return ToolResult(
+                tool_name="devin_launch",
+                content=(
+                    f"Task {task_id} is in state '{st}', not 'prepared'. "
+                    "Only freshly prepared tasks can be launched."
+                ),
+                success=False,
+                metadata={"task_id": task_id, "status": st},
+            )
+        if not Path(_DEVIN_TASK).exists():
+            logger.error("devin_launch: wrapper missing at %s", _DEVIN_TASK)
+            return ToolResult(
+                tool_name="devin_launch",
+                content=f"devin-task wrapper not found at {_DEVIN_TASK}",
+                success=False,
+            )
+        model = str(params.get("model") or "").strip()
+        logger.info(
+            "devin_launch: starting task %r (repo=%s, model=%s)",
+            task_id,
+            _read_meta(d).get("repo", "?"),
+            model or "default",
+        )
+        env = dict(os.environ)
+        if model:
+            env["DEVIN_MODEL"] = model
+        try:
+            proc = subprocess.run(
+                [_DEVIN_TASK, "start", task_id],
+                capture_output=True,
+                text=True,
+                timeout=_START_TIMEOUT,
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            logger.warning("devin_launch: devin-task start timed out for %r", task_id)
+            return ToolResult(
+                tool_name="devin_launch",
+                content="devin-task start timed out.",
+                success=False,
+            )
+        content = (proc.stdout or "") + (proc.stderr or "")
+        logger.info(
+            "devin_launch: devin-task start %r exited %d: %s",
+            task_id,
+            proc.returncode,
+            content.strip()[:300],
+        )
+        if not content.strip():
+            content = f"devin-task start {task_id} exited {proc.returncode}"
+        return ToolResult(
+            tool_name="devin_launch",
+            content=content.strip(),
+            success=proc.returncode == 0,
+            metadata={
+                "task_id": task_id,
+                "returncode": proc.returncode,
+                "task_dir": str(d),
+            },
+        )
+
+
+__all__ = ["DevinLaunchTool"]

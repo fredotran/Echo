@@ -232,14 +232,23 @@ class ManagedAgentTool(BaseTool):
         already_running = agent.get("status") == "running"
 
         def _tick() -> None:
+            logger.info("managed_agent: tick start %s (%s)", name, agent_id)
             try:
                 executor.execute_tick(agent_id)
             except Exception:
                 logger.exception("managed_agent: tick failed for %s", agent_id)
+            finally:
+                logger.info("managed_agent: tick end %s (%s)", name, agent_id)
 
         threading.Thread(
             target=_tick, name=f"managed-agent-tick-{agent_id[:8]}", daemon=True
         ).start()
+        logger.info(
+            "managed_agent: dispatched task to %s (%s): %.120s",
+            name,
+            agent_id,
+            task.strip(),
+        )
 
         if already_running:
             content = (
@@ -306,6 +315,11 @@ class ManagedAgentTool(BaseTool):
 
         agent = self._resolve_agent(manager, agent_ref)
         if agent is None:
+            logger.warning(
+                "managed_agent: no agent matching %r — available: %s",
+                agent_ref,
+                self._agent_names(manager),
+            )
             return ToolResult(
                 tool_name=self.tool_id,
                 content=(
@@ -315,6 +329,12 @@ class ManagedAgentTool(BaseTool):
                 success=False,
             )
 
+        logger.debug(
+            "managed_agent: action=%s agent=%s (%s)",
+            action,
+            agent.get("name", agent_ref),
+            agent["id"],
+        )
         if action == "status":
             return self._status(manager, agent)
         return self._run(manager, agent, task)

@@ -329,7 +329,8 @@ roster:
 |-------|------|------|
 | Sherlock | `deep_research` | Deep research over the knowledge base, with citations |
 | Wolf | `monitor_operative` | Standing research monitor on assigned topics |
-| Coder | `monitor_operative` | Code review / repository monitoring |
+| Coder | `monitor_operative` | Turns coding requests into Devin CLI session briefs (`devin-task prepare`) |
+| DevinWatch | `monitor_operative` | Watches `~/Code/.devin-tasks/` and reports session outcomes |
 | Morning | `morning_digest` | On-demand daily briefing (same sources as `[digest]`) |
 
 Example voice requests: *"ask Sherlock to research X"*, *"what is Wolf's
@@ -339,6 +340,36 @@ auto-approve natively confirmation-gated tools (`shell_exec`, `git_commit`, …)
 when `security.enforce_tool_confirmation = false`, while tools listed in
 `security.confirm_tools` still fail closed — a background tick cannot ask
 the question aloud. See [Security](#security).
+
+### Launching Devin CLI sessions
+
+For real coding work the roster splits the job in two: **Coder** turns the
+request into a brief and runs `devin-task prepare`, which stages a task
+directory (`brief.md`, `meta.json`, `status`) under the tasks root; **DevinWatch**
+then polls that directory on its interval and reports finished, failed or
+stalled sessions back through `managed_agent status`.
+
+The actual launch is the `devin_launch` tool: it starts the prepared session
+as `devin -p --permission-mode dangerous` (full autonomy, no in-session
+confirmations). Because bypass mode is involved, `devin_launch` sets
+`requires_confirmation` *and* belongs in `[security] confirm_tools` — the
+voice channel asks aloud before it runs, while any background tick fails
+closed. Only tasks still in `prepared` state can be launched, and the task
+id must come from Coder's report (or `devin-task status`), never guessed.
+
+Each session runs inside a transient `systemd-run --user` scope that caps
+the whole process tree (the CLI plus every tool it spawns): `CPUQuota=400%`,
+`MemoryMax=8G`, `MemorySwapMax=2G`, `IOWeight=20`, nice 10 by default —
+tunable via `DEVIN_CPU_QUOTA`, `DEVIN_MEMORY_MAX`, `DEVIN_MEMORY_SWAP_MAX`,
+`DEVIN_IO_WEIGHT`, `DEVIN_NICE`. Devin's own model calls are cloud-side, so
+these limits only constrain local load; inspect a live session with
+`systemctl --user status devin-task-<id>.scope`.
+
+For end-to-end debugging, run Hydro with `jarvis --verbose hydro` — DEBUG
+logs (tool dispatch, `devin_launch` gate decisions, managed-agent tick
+boundaries) land in `~/.openjarvis/cli.log`. `devin-task chain` prints a
+one-shot view of task states plus Coder/DevinWatch status and their latest
+messages including the tool calls each tick ran.
 
 ## Security
 

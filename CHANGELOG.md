@@ -27,6 +27,16 @@ dropped by the bare-constructor fallback. Setting
 confirmation-gated tools (`shell_exec`, `git_commit`, …) on turns without a
 confirmation callback and on delegated ticks.
 
+**Devin CLI delegation pipeline.** A new `devin_launch` tool starts prepared
+Devin coding sessions (`devin -p --permission-mode dangerous`) from a task
+id staged by `devin-task prepare` — typically produced by the Coder managed
+agent, with DevinWatch polling `~/Code/.devin-tasks/` for outcomes. The tool
+sets `requires_confirmation` and is meant to sit in
+`[security] confirm_tools`, so only an interactive voice/TTY turn can launch
+bypass-mode sessions while background ticks fail closed. It refuses task ids
+that are unknown, malformed, or no longer in `prepared` state, and speaks a
+custom confirmation prompt naming the target repo.
+
 **Hydro speaks replies sentence by sentence as they stream.** Voice turns no
 longer wait for the full generation before the first TTS chunk: the engine
 streams tokens through a sync `stream_full` bridge, completed sentences are
