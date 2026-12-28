@@ -1231,6 +1231,11 @@ class VoiceChannel(BaseChannel):
                 except Exception:
                     logger.debug("Barge-in STT check failed", exc_info=True)
                     continue
+                # Every check is logged (not just hits): the transcript is
+                # mostly TTS bleed, so a configured phrase only fires when
+                # Parakeet happens to emit it contiguously — seeing the raw
+                # transcript is the only way to tune the trigger list.
+                logger.debug("Barge-in STT heard: %r", text.strip())
                 if self._barge_phrase_match(text):
                     logger.info(
                         "Barge-in: phrase heard during playback (%r)",
