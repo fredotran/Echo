@@ -278,6 +278,35 @@ def test_frames_after_eos_defaults_to_auto(monkeypatch):
     assert model.generated[0][3] == {"frames_after_eos": None}
 
 
+def test_max_chunk_tokens_reaches_generation(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    backend = PocketTTSBackend(max_chunk_tokens=120)
+    backend.synthesize("hello", voice_id="alba")
+    _, chunks = backend.synthesize_stream("hi", voice_id="alba")
+    list(chunks)  # consume so generate_audio_stream runs (speed == 1.0 path)
+    _, chunks = backend.synthesize_stream("yo", voice_id="alba", speed=0.8)
+    list(chunks)  # buffered WSOLA path
+    model = backend._models["english"]
+    # synthesize + both stream paths all carry the chunk cap upstream.
+    assert len(model.generated) == 3
+    for call in model.generated:
+        assert call[3]["max_tokens"] == 120
+        assert "frames_after_eos" in call[3]
+
+
+def test_max_chunk_tokens_unset_keeps_upstream_default(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    backend = PocketTTSBackend()
+    backend.synthesize("hello", voice_id="alba")
+    model = backend._models["english"]
+    # No max_tokens key: upstream MAX_TOKEN_PER_CHUNK (50) applies.
+    assert "max_tokens" not in model.generated[0][3]
+
+
 def test_discovery_passes_speech_config_knobs(monkeypatch):
     _fake_package(monkeypatch)
     from openjarvis.speech._tts_discovery import get_tts_backend
@@ -294,6 +323,7 @@ def test_discovery_passes_speech_config_knobs(monkeypatch):
         tts_eos_threshold=-0.5,
         tts_noise_clamp=0.0,
         tts_frames_after_eos=6,
+        tts_chunk_tokens=120,
     )
     config = types.SimpleNamespace(speech=speech)
     backend = get_tts_backend("pocket_tts", config=config, attempted=set())
@@ -306,3 +336,4 @@ def test_discovery_passes_speech_config_knobs(monkeypatch):
     assert backend._eos_threshold == -0.5
     assert backend._noise_clamp is None
     assert backend._frames_after_eos == 6
+    assert backend._max_chunk_tokens == 120

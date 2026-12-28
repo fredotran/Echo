@@ -1774,6 +1774,10 @@ class SpeechConfig:
     # distribution for more stable generation.
     # ``tts_frames_after_eos`` 0 keeps the per-text auto value; a positive
     # value lengthens the natural audio decay after each sentence ends.
+    # ``tts_chunk_tokens`` 0 keeps the upstream per-chunk cap (50 text
+    # tokens); newer model variants (english_2026-04+) tolerate larger
+    # chunks, which means fewer chunk boundaries and smoother prosody —
+    # but oversized chunks risk skipped words, so raise it gradually.
     tts_model: str = ""
     tts_temperature: float = 0.0
     tts_decode_steps: int = 0
@@ -1781,6 +1785,7 @@ class SpeechConfig:
     tts_eos_threshold: float = 0.0
     tts_noise_clamp: float = 0.0
     tts_frames_after_eos: int = 0
+    tts_chunk_tokens: int = 0
     # faster-whisper decode width; 1 (greedy) is ~2-3x faster with little
     # accuracy loss on short voice commands. 0/empty keeps the backend default.
     beam_size: int = 5

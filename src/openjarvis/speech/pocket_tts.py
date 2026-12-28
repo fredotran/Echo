@@ -132,6 +132,7 @@ class PocketTTSBackend(TTSBackend):
         eos_threshold: float | None = None,
         noise_clamp: float | None = None,
         frames_after_eos: int = 0,
+        max_chunk_tokens: int = 0,
     ) -> None:
         if max_cached_models < 1:
             raise ValueError("max_cached_models must be at least 1")
@@ -152,6 +153,11 @@ class PocketTTSBackend(TTSBackend):
         # 0 keeps the upstream per-text auto value; >0 fixes the number of
         # audio frames generated after end-of-sequence detection.
         self._frames_after_eos = frames_after_eos if frames_after_eos > 0 else None
+        # Per-call text chunk cap (upstream default 50 tokens). Newer model
+        # variants tolerate larger chunks — fewer chunk boundaries, smoother
+        # prosody — but oversized chunks can skip words, so 0 keeps the
+        # upstream default and callers raise it explicitly.
+        self._max_chunk_tokens = max_chunk_tokens if max_chunk_tokens > 0 else None
         self._models: OrderedDict[str, Any] = OrderedDict()
         self._voice_states: OrderedDict[Tuple[int, str], Any] = OrderedDict()
         # Generation is documented as not thread-safe by upstream; inference
@@ -248,6 +254,13 @@ class PocketTTSBackend(TTSBackend):
             state = self._voice_state(model, voice)
         return model, state, language
 
+    def _generation_kwargs(self) -> Dict[str, Any]:
+        """Kwargs shared by ``generate_audio`` and ``generate_audio_stream``."""
+        kwargs: Dict[str, Any] = {"frames_after_eos": self._frames_after_eos}
+        if self._max_chunk_tokens is not None:
+            kwargs["max_tokens"] = self._max_chunk_tokens
+        return kwargs
+
     def synthesize(
         self,
         text: str,
@@ -260,9 +273,7 @@ class PocketTTSBackend(TTSBackend):
 
         model, state, language = self._resolve(voice_id, speed)
         with self._lock:
-            audio = model.generate_audio(
-                state, text, frames_after_eos=self._frames_after_eos
-            )
+            audio = model.generate_audio(state, text, **self._generation_kwargs())
         samples = audio.detach().cpu().numpy()
         samples = _wsola_time_stretch(samples, speed, model.sample_rate)
 
@@ -305,7 +316,7 @@ class PocketTTSBackend(TTSBackend):
             if speed == 1.0:
                 with self._lock:
                     for chunk in model.generate_audio_stream(
-                        state, text, frames_after_eos=self._frames_after_eos
+                        state, text, **self._generation_kwargs()
                     ):
                         yield chunk.detach().cpu().numpy().astype(
                             np.float32, copy=False
@@ -317,7 +328,7 @@ class PocketTTSBackend(TTSBackend):
                 parts = [
                     chunk.detach().cpu().numpy()
                     for chunk in model.generate_audio_stream(
-                        state, text, frames_after_eos=self._frames_after_eos
+                        state, text, **self._generation_kwargs()
                     )
                 ]
             audio = (

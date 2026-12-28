@@ -64,6 +64,9 @@ def backend_kwargs(
                 "frames_after_eos": int(
                     getattr(speech, "tts_frames_after_eos", 0) or 0
                 ),
+                "max_chunk_tokens": int(
+                    getattr(speech, "tts_chunk_tokens", 0) or 0
+                ),
             }
     return {}
 
