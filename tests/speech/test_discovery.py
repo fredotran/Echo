@@ -54,20 +54,23 @@ def test_auto_discovery_skips_unhealthy_backend() -> None:
 
     config = JarvisConfig()
     config.speech.backend = "auto"
-    unhealthy = MagicMock(backend_id="faster-whisper")
-    unhealthy.health.return_value = False
+    unhealthy_whisper = MagicMock(backend_id="faster-whisper")
+    unhealthy_whisper.health.return_value = False
+    unhealthy_sherpa = MagicMock(backend_id="sherpa-onnx")
+    unhealthy_sherpa.health.return_value = False
     healthy = MagicMock(backend_id="openai")
     healthy.health.return_value = True
 
     with patch(
         "openjarvis.speech._discovery._create_backend",
-        side_effect=[unhealthy, healthy],
+        side_effect=[unhealthy_whisper, unhealthy_sherpa, healthy],
     ) as create:
         result = get_speech_backend(config)
 
     assert result is healthy
     assert create.call_args_list == [
         call("faster-whisper", config),
+        call("sherpa-onnx", config),
         call("openai", config),
     ]
 

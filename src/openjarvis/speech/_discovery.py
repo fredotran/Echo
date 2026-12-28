@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 # Priority order: local first, then cloud
 DISCOVERY_ORDER = [
     "faster-whisper",
+    "sherpa-onnx",
     "openai",
     "deepgram",
 ]
@@ -47,6 +48,9 @@ def _create_backend(
             if not api_key:
                 return None
             return backend_cls(api_key=api_key)
+        elif key == "sherpa-onnx":
+            # ``config.speech.model`` doubles as the model dir name/path.
+            return backend_cls(model_dir=config.speech.model)
         else:
             return backend_cls()
     except Exception:

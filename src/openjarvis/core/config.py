@@ -1743,8 +1743,10 @@ class OperatorsConfig:
 class SpeechConfig:
     """Speech-to-text settings."""
 
-    backend: str = "auto"  # "auto", "faster-whisper", "openai", "deepgram"
-    model: str = "base"  # Whisper model size: tiny, base, small, medium, large-v3
+    backend: str = "auto"  # "auto", "faster-whisper", "sherpa-onnx", "openai", "deepgram"
+    # Backend-specific model id: Whisper size for faster-whisper, model dir
+    # name/path under ~/.openjarvis/models/ for sherpa-onnx.
+    model: str = "base"
     language: str = ""  # Empty = auto-detect
     device: str = "auto"  # "auto", "cpu", "cuda"
     compute_type: str = "float16"  # "float16", "int8", "float32"
