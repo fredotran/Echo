@@ -1722,6 +1722,104 @@ class TestFallbackVisibility:
         assert "ddgs" in result.content
 
 
+class TestDuckDuckGoPrimary:
+    """A forced ``duckduckgo`` engine is primary, not a dead end: when the
+    scrape fails, the API-backed chain behind it gets its turn."""
+
+    DDG_RESULT = [{"title": "DDG", "href": "https://example.com", "body": "b"}]
+
+    def _mock_ddgs(self, monkeypatch, *, side_effect=None):
+        mock_ddgs = MagicMock()
+        if side_effect is not None:
+            mock_ddgs.text.side_effect = side_effect
+        else:
+            mock_ddgs.text.return_value = list(self.DDG_RESULT)
+        mock_module = MagicMock()
+        mock_module.DDGS.return_value = mock_ddgs
+        monkeypatch.setitem(sys.modules, "ddgs", mock_module)
+        return mock_ddgs
+
+    def _mock_youcom(self, monkeypatch, *, status=200):
+        import httpx
+
+        resp = MagicMock()
+        resp.status_code = status
+        resp.json.return_value = {
+            "results": {
+                "web": [
+                    {
+                        "url": "https://example.com/a",
+                        "title": "Result A",
+                        "snippets": ["Snippet A"],
+                    }
+                ]
+            }
+        }
+        resp.text = "error body"
+        if status >= 400:
+            resp.raise_for_status.side_effect = httpx.HTTPStatusError(
+                f"HTTP {status}", request=MagicMock(), response=resp
+            )
+        else:
+            resp.raise_for_status = MagicMock()
+        monkeypatch.setattr(httpx, "get", MagicMock(return_value=resp))
+        return resp
+
+    def test_ddg_success_never_calls_an_api_engine(self, monkeypatch):
+        """A working forced DDG must not spend a keyed-engine request."""
+        self._mock_ddgs(monkeypatch)
+        import httpx
+
+        monkeypatch.setattr(
+            httpx, "get", MagicMock(side_effect=AssertionError("must not be called"))
+        )
+        monkeypatch.setenv("YOUDOTCOM_API_KEY", "ydc-key")
+
+        result = WebSearchTool(engine="duckduckgo").execute(query="q")
+
+        assert result.success is True
+        assert result.metadata["engine"] == "duckduckgo"
+        assert "degraded" not in result.metadata
+
+    def test_ddg_failure_falls_back_to_keyed_engine(self, monkeypatch):
+        """DDG down + a You.com key → the keyed engine answers instead."""
+        self._mock_ddgs(monkeypatch, side_effect=RuntimeError("ddg down"))
+        self._mock_youcom(monkeypatch)
+        monkeypatch.setenv("YOUDOTCOM_API_KEY", "ydc-key")
+
+        result = WebSearchTool(engine="duckduckgo").execute(query="q")
+
+        assert result.success is True
+        assert result.metadata["engine"] == "youcom"
+        assert "Result A" in result.content
+
+    def test_ddg_failure_without_keys_falls_back_to_keyless_youcom(
+        self, monkeypatch
+    ):
+        """No keys at all → the keyless You.com tier is still the fallback."""
+        self._mock_ddgs(monkeypatch, side_effect=RuntimeError("ddg down"))
+        self._mock_youcom(monkeypatch)
+        monkeypatch.delenv("YOUDOTCOM_API_KEY", raising=False)
+        monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+
+        result = WebSearchTool(engine="duckduckgo").execute(query="q")
+
+        assert result.success is True
+        assert result.metadata["engine"] == "youcom"
+        assert result.metadata["youcom_tier"] == "keyless"
+
+    def test_both_engines_failing_returns_the_ddg_error(self, monkeypatch):
+        """DDG fails and so does the fallback → terminal failure result."""
+        self._mock_ddgs(monkeypatch, side_effect=RuntimeError("ddg down"))
+        self._mock_youcom(monkeypatch, status=500)
+        monkeypatch.setenv("YOUDOTCOM_API_KEY", "ydc-key")
+
+        result = WebSearchTool(engine="duckduckgo").execute(query="q")
+
+        assert result.success is False
+        assert "ddg down" in result.content
+
+
 class TestYouComContentsExtraction:
     def _mock_ssrf(self, monkeypatch):
         import openjarvis.tools.web_search as _ws

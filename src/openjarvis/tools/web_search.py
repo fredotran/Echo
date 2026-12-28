@@ -99,7 +99,7 @@ class _WebSearchEngineError(RuntimeError):
 
 @ToolRegistry.register("web_search")
 class WebSearchTool(BaseTool):
-    """Search the web via You.com or Tavily, falling back to DuckDuckGo."""
+    """Search the web; DuckDuckGo scraping is the terminal fallback."""
 
     tool_id = "web_search"
     is_local = False
@@ -154,17 +154,22 @@ class WebSearchTool(BaseTool):
         self._engine = requested
 
     def _resolve_engine(self) -> str:
-        """Resolve ``auto`` to a concrete engine from what the env can serve.
+        """Resolve ``auto`` to a concrete engine from what the env can serve."""
+        if self._engine != "auto":
+            return self._engine
+        return self._resolve_keyed_engine()
+
+    def _resolve_keyed_engine(self) -> str:
+        """Resolve the best API-backed engine the environment can serve.
 
         Keyed engines come first, in the order they were added, so every
         install that already had a key resolves exactly as it did before:
         Tavily, then keyed You.com, then Serply, then Firecrawl. The keyless
         You.com tier is last and remains the zero-config API-backed path, which
         means a Serply or Firecrawl key only ever wins over having no key at
-        all.
+        all. Also serves as the fallback chain when ``duckduckgo`` is chosen
+        explicitly and the scrape fails.
         """
-        if self._engine != "auto":
-            return self._engine
         if self._api_key:
             return "tavily"
         if self._youcom_api_key:
@@ -719,7 +724,17 @@ class WebSearchTool(BaseTool):
         engine = self._resolve_engine()
 
         if engine == "duckduckgo":
-            return self._duckduckgo_result(query, max_results)
+            result = self._duckduckgo_result(query, max_results)
+            if result.success:
+                return result
+            # DDG was chosen explicitly but the scrape failed — the
+            # API-backed chain is the fallback rather than a dead end.
+            engine = self._resolve_keyed_engine()
+            logger.warning(
+                "duckduckgo engine failed (%s); falling back to %s",
+                result.content,
+                engine,
+            )
 
         try:
             if engine == "youcom":
