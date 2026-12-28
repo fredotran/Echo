@@ -95,6 +95,19 @@ _GREETING_HELP_PHRASES = (
     "Ready when you are. What can I do for you?",
 )
 
+# Exit reply (``exit_phrase`` trigger): one of these farewells is picked at
+# random unless ``exit_reply`` overrides it — same pattern as the greeting.
+_FAREWELL_PHRASES = (
+    "Goodbye, sir. Have a nice day.",
+    "Very well. Until next time.",
+    "Goodbye. Call me when you need me.",
+    "Very good. Take care.",
+    "Signing off. Have a great day.",
+    "Until next time, sir.",
+    "Goodbye for now.",
+    "That is all. Have a pleasant day.",
+)
+
 # Fixed-interval checks alone mostly transcribe Hydro's own voice: the mic
 # hears the TTS bleed for the whole reply, so the absolute floor above
 # cannot isolate the user. _BargeBurstGate tracks a slow EMA of the bleed
@@ -505,6 +518,12 @@ class VoiceChannel(BaseChannel):
         self.confirm_callback: Optional[Callable[[str], bool]] = self._confirm_tool_call
         self._confirm_lock = threading.Lock()
 
+        # Exit phrase (``exit_phrase``): set when the shutdown command is
+        # heard — owners poll ``exit_requested`` (the hydro CLI does) or
+        # assign ``on_exit`` to react on the voice thread.
+        self.exit_requested = threading.Event()
+        self.on_exit: Optional[Callable[[], None]] = None
+
     # -- connection lifecycle ---------------------------------------------------
 
     def connect(self) -> None:
@@ -513,6 +532,7 @@ class VoiceChannel(BaseChannel):
             return
         self._stop_event.clear()
         self._speech_stop.clear()
+        self.exit_requested.clear()
         self._started_event.clear()
         self._start_error = None
         self._status = ChannelStatus.CONNECTING
@@ -1038,6 +1058,12 @@ class VoiceChannel(BaseChannel):
             logger.error("Transcription failed: %s", exc)
             self._enter_idle()
             return
+        # The exit phrase is matched on the raw transcript — before the
+        # wake word is stripped — so "hydro out" still fires when the
+        # assistant's name is part of the trigger.
+        if self._exit_phrase_match(text):
+            self._handle_exit_command()
+            return
         if self._voice_cfg.strip_wake_word:
             text = self._strip_wake_word(text)
         if not text:
@@ -1075,6 +1101,52 @@ class VoiceChannel(BaseChannel):
         else:
             self._enter_idle()
 
+    def _farewell_text(self) -> str:
+        """Exit reply: configured phrase(s), else a random built-in farewell.
+
+        ``exit_reply`` empty/unset draws from ``_FAREWELL_PHRASES``; a
+        string is spoken verbatim; a non-empty list picks randomly; an
+        empty list means exit silently.
+        """
+        raw = getattr(self._voice_cfg, "exit_reply", "")
+        if isinstance(raw, (list, tuple)):
+            phrases = [str(p).strip() for p in raw if str(p).strip()]
+            return random.choice(phrases) if phrases else ""
+        text = str(raw or "").strip()
+        return text or random.choice(_FAREWELL_PHRASES)
+
+    def _handle_exit_command(self) -> None:
+        """Exit phrase heard: say goodbye, then shut the channel down."""
+        logger.info("Exit phrase heard — shutting the voice channel down")
+        reply = self._farewell_text()
+        if reply and not self._stop_event.is_set():
+            # SPEAKING without a barge listener: the reply is the last thing
+            # played, so there is nothing left to interrupt.
+            self._set_state(VoiceState.SPEAKING)
+            self._speak_abort.clear()
+            try:
+                self._speak(reply)
+                self._wait_speech_idle()
+            except Exception:
+                logger.debug("Exit reply failed", exc_info=True)
+            finally:
+                self._speak_abort.clear()
+                self._set_state(VoiceState.IDLE)
+        self._request_exit()
+
+    def _request_exit(self) -> None:
+        """Signal shutdown: stop the voice loop and notify the owner."""
+        self.exit_requested.set()
+        self._stop_event.set()
+        self._speech_stop.set()
+        self._speak_abort.set()
+        callback = self.on_exit
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                logger.exception("Voice exit callback failed")
+
     # -- barge-in (interrupting playback with the wake word) ----------------------
 
     def _start_barge_listener(self) -> None:
@@ -1108,12 +1180,22 @@ class VoiceChannel(BaseChannel):
             thread.join(timeout=0.5)
         self._barge_thread = None
 
+    @staticmethod
+    def _phrase_list(raw: Any) -> list[str]:
+        """Normalize a phrase knob (string or list) into non-blank strings."""
+        raw = raw or ""
+        items = raw if isinstance(raw, (list, tuple)) else [raw]
+        return [p for p in (str(item).strip() for item in items) if p]
+
     def _barge_phrases(self) -> list[str]:
         """Barge-in trigger phrases — ``barge_in_phrase`` accepts a single
         string or a list of strings; blanks are dropped."""
-        raw = self._voice_cfg.barge_in_phrase or ""
-        items = raw if isinstance(raw, (list, tuple)) else [raw]
-        return [p for p in (str(item).strip() for item in items) if p]
+        return self._phrase_list(self._voice_cfg.barge_in_phrase)
+
+    def _exit_phrases(self) -> list[str]:
+        """Shutdown trigger phrases — ``exit_phrase`` takes the same
+        string-or-list form as ``barge_in_phrase``."""
+        return self._phrase_list(getattr(self._voice_cfg, "exit_phrase", ""))
 
     def _barge_listen(self) -> None:
         if self._barge_phrases():
@@ -1246,8 +1328,14 @@ class VoiceChannel(BaseChannel):
         except Exception:
             logger.debug("Barge-in listener stopped", exc_info=True)
 
-    def _barge_phrase_match(self, text: str) -> bool:
-        """True when ``text`` contains any barge-in phrase as whole words.
+    @staticmethod
+    def _match_normalize(value: str) -> str:
+        value = re.sub(r"[^a-z0-9\s]", " ", value.lower())
+        value = re.sub(r"\s+", " ", value)
+        return re.sub(r"\bokay\b", "ok", value)
+
+    def _phrases_match(self, text: str, phrases: List[str]) -> bool:
+        """True when ``text`` contains any phrase as whole words.
 
         Normalization lowercases, strips punctuation and maps the common
         Whisper spelling "okay" onto "ok", so "OK, stop." and "okay stop"
@@ -1255,21 +1343,22 @@ class VoiceChannel(BaseChannel):
         keeps matches contiguous and word-boundaried ("book report" cannot
         fire "ok stop", "attend" cannot fire "attends").
         """
-        phrases = self._barge_phrases()
         if not text or not phrases:
             return False
-
-        def norm(value: str) -> str:
-            value = re.sub(r"[^a-z0-9\s]", " ", value.lower())
-            value = re.sub(r"\s+", " ", value)
-            return re.sub(r"\bokay\b", "ok", value)
-
-        haystack = f" {norm(text)} "
+        haystack = f" {self._match_normalize(text)} "
         for phrase in phrases:
-            needle = norm(phrase).strip()
+            needle = self._match_normalize(phrase).strip()
             if needle and f" {needle} " in haystack:
                 return True
         return False
+
+    def _barge_phrase_match(self, text: str) -> bool:
+        """True when ``text`` contains any barge-in trigger phrase."""
+        return self._phrases_match(text, self._barge_phrases())
+
+    def _exit_phrase_match(self, text: str) -> bool:
+        """True when ``text`` contains any exit trigger phrase."""
+        return self._phrases_match(text, self._exit_phrases())
 
     def _request_interrupt(self) -> None:
         """Cut the current utterance as soon as possible.

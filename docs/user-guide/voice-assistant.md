@@ -114,6 +114,12 @@ always_listening = false      # after the first wake, sustained speech opens
                             # a turn — no need to repeat the wake word
 idle_speech_threshold = 0     # 0 = reuse silence_threshold; raise in noisy
                             # rooms so background sound can't open turns
+exit_phrase = ""             # e.g. "hydro out" — voice command that says
+                            # goodbye and shuts the channel down (string or
+                            # TOML array like barge_in_phrase)
+exit_reply = ""              # spoken before exit: empty = random built-in
+                            # farewell, string = exact, array = random pick,
+                            # [] = exit silently
 barge_in_timeout_seconds = 2.0  # max wait for your answer after the ack
 sentence_pause_ms = 0       # pause between spoken sentences ("?"/"…" take 2x)
 post_playback_gate_seconds = 0.4  # mic muted this long after speech ends —
@@ -243,6 +249,14 @@ text channels.
   the wake word. The wake word is only needed once per `connect()`. Each
   false trigger costs one STT transcription, so raise
   `idle_speech_threshold` (e.g. `1000`–`1500`) in noisy rooms.
+- **Exit command.** `exit_phrase` (e.g. `"hydro out"`, string or array like
+  `barge_in_phrase`) is matched on the raw transcript — before the wake word
+  is stripped — so the phrase can contain the assistant's name. On a match
+  Hydro speaks a farewell — a random built-in one, or your `exit_reply`
+  (string, array, or `[]` for silence) — and shuts down; the `jarvis hydro`
+  process then exits. It is only heard while listening for a turn, not
+  mid-reply — say a barge-in phrase first, then the exit command. Empty
+  `exit_phrase` disables.
 - **Acknowledgement.** A short beep confirms the wake word was heard; set
   `acknowledgement_beep = false` to disable it.
 - **Speech pipeline.** Replies are split into sentences that queue on a

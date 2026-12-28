@@ -319,6 +319,50 @@ def test_always_listening_skips_wake_after_first_activation(monkeypatch):
     assert stt.calls == 2
 
 
+def test_farewell_text_variants(monkeypatch):
+    """exit_reply: empty draws from the built-in pool, a string is verbatim,
+    a list picks randomly, an empty list exits silently."""
+    from openjarvis.channels.voice import _FAREWELL_PHRASES
+
+    channel, _, _, _, _ = _make_channel(monkeypatch)
+
+    channel._voice_cfg.exit_reply = ""
+    assert channel._farewell_text() in _FAREWELL_PHRASES
+
+    channel._voice_cfg.exit_reply = "Au revoir, monsieur."
+    assert channel._farewell_text() == "Au revoir, monsieur."
+
+    channel._voice_cfg.exit_reply = ["Bye.", "See you."]
+    assert channel._farewell_text() in {"Bye.", "See you."}
+
+    channel._voice_cfg.exit_reply = []
+    assert channel._farewell_text() == ""
+
+
+def test_exit_phrase_shuts_down_channel(monkeypatch):
+    """exit_phrase: the shutdown command matches on the raw transcript —
+    wake word included — nothing is dispatched, and the channel exits."""
+    channel, capture, stt, tts, _ = _make_channel(
+        monkeypatch,
+        stt_text="hydro out",
+        exit_phrase="hydro out",
+        exit_reply="Goodbye, sir.",
+    )
+    received = []
+    channel.on_message(lambda cm: received.append(cm))
+    channel.connect()
+
+    _scripted_turn(capture)
+
+    assert channel.exit_requested.wait(timeout=5), "exit phrase never fired"
+    channel.disconnect()
+
+    assert received == []  # the command never reached the agent
+    assert stt.calls == 1
+    assert any("Goodbye" in chunk for chunk in tts.synthesized)
+    assert channel.status() == ChannelStatus.DISCONNECTED
+
+
 def test_input_gated_after_playback(monkeypatch):
     channel, capture, _, _, played = _make_channel(monkeypatch)
 
@@ -428,6 +472,8 @@ def test_config_section_parses(tmp_path):
         "startup_greeting = false\n"
         "always_listening = true\n"
         "idle_speech_threshold = 1200\n"
+        'exit_phrase = "hydro out"\n'
+        'exit_reply = "Au revoir, monsieur."\n'
     )
     config = load_config(path=config_file)
     assert config.channel.voice.assistant_name == "Hydro"
@@ -442,6 +488,8 @@ def test_config_section_parses(tmp_path):
     assert config.channel.voice.startup_greeting is False
     assert config.channel.voice.always_listening is True
     assert config.channel.voice.idle_speech_threshold == 1200
+    assert config.channel.voice.exit_phrase == "hydro out"
+    assert config.channel.voice.exit_reply == "Au revoir, monsieur."
     assert VoiceChannelConfig().barge_in is True
     assert VoiceChannelConfig().barge_in_ack == "Yes, sir?"
     assert VoiceChannelConfig().barge_in_ack_semitones == 0.0
@@ -450,6 +498,8 @@ def test_config_section_parses(tmp_path):
     assert VoiceChannelConfig().startup_greeting is True
     assert VoiceChannelConfig().always_listening is False
     assert VoiceChannelConfig().idle_speech_threshold == 0
+    assert VoiceChannelConfig().exit_phrase == ""
+    assert VoiceChannelConfig().exit_reply == ""
 
 
 def test_config_barge_in_phrase_accepts_list(tmp_path):

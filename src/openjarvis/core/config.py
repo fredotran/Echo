@@ -1514,6 +1514,15 @@ class VoiceChannelConfig:
     # TVs or distant voices don't open turns — each false trigger costs one
     # STT transcription.
     idle_speech_threshold: int = 0
+    # Voice command that shuts the channel down, e.g. "hydro out". Accepts
+    # a string or a TOML array like barge_in_phrase; matched as whole words
+    # on the raw transcript — before strip_wake_word runs — so the phrase
+    # may contain the assistant's name. Empty disables.
+    exit_phrase: str | list[str] = ""
+    # Spoken right before shutdown. Empty picks one of the built-in
+    # farewells at random; a string speaks that exact phrase; a TOML array
+    # picks randomly from your own list; an empty array exits silently.
+    exit_reply: str | list[str] = ""
     # Preload the chat LLM into memory while Hydro idles, and refresh it so
     # Ollama's idle eviction (5 min by default) never cold-starts a voice turn.
     # The model is read from [intelligence] at startup — changing model_chat

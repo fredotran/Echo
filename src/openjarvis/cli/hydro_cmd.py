@@ -168,6 +168,9 @@ def hydro(agent_name: str | None, check: bool) -> None:
     try:
         while True:
             time.sleep(0.5)
+            if channel.exit_requested.is_set():
+                console.print("\n[dim]Exit phrase heard — shutting down.[/dim]")
+                break
     except KeyboardInterrupt:
         console.print("\n[dim]Stopping…[/dim]")
     finally:
