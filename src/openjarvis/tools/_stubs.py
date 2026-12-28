@@ -173,6 +173,16 @@ class BaseTool(ABC):
             },
         }
 
+    def confirmation_prompt(self, **params: Any) -> Optional[str]:
+        """Custom confirmation text for gated calls; ``None`` = generic.
+
+        The default ``ToolExecutor`` prompt embeds the raw argument dict —
+        fine for a TTY, but spoken aloud it reads as Python repr gibberish.
+        Voice-facing tools should override this with a short spoken-friendly
+        summary (e.g. managed_agent names the agent and the task).
+        """
+        return None
+
 
 # ---------------------------------------------------------------------------
 # ToolExecutor — dispatch engine for tool calls
@@ -443,7 +453,22 @@ class ToolExecutor:
                     ),
                     success=False,
                 )
-            prompt = f"Allow execution of tool '{tool_call.name}' with args {params}?"
+            prompt = None
+            confirmation_prompt = getattr(tool, "confirmation_prompt", None)
+            if callable(confirmation_prompt):
+                try:
+                    prompt = confirmation_prompt(**params)
+                except Exception:
+                    logger.debug(
+                        "confirmation_prompt failed for tool %r",
+                        tool_call.name,
+                        exc_info=True,
+                    )
+            if not prompt:
+                prompt = (
+                    f"Allow execution of tool '{tool_call.name}'"
+                    f" with args {params}?"
+                )
             if not cb(prompt):
                 return ToolResult(
                     tool_name=tool_call.name,

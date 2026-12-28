@@ -103,6 +103,25 @@ class ManagedAgentTool(BaseTool):
             category="agents",
         )
 
+    def confirmation_prompt(self, **params: Any) -> Optional[str]:
+        """Spoken-friendly confirmation: name the agent and the task.
+
+        The generic executor prompt would read the raw argument dict aloud
+        ("args {'action': 'run', …}") — useless over TTS. Keep it short:
+        the user already heard their own request, so a truncated task
+        snippet is enough to catch STT garbling.
+        """
+        action = str(params.get("action", "run")).strip().lower()
+        agent = str(params.get("agent", "") or "").strip() or "the agent"
+        if action == "status":
+            return f"Check the status of agent {agent}?"
+        task = " ".join(str(params.get("task", "") or "").split())
+        if len(task) > 120:
+            task = task[:120].rsplit(" ", 1)[0].rstrip() + "..."
+        if not task:
+            return f"Delegate a task to {agent}?"
+        return f"Delegate this task to {agent}: {task}?"
+
     # ------------------------------------------------------------------
     # System / manager resolution
     # ------------------------------------------------------------------
