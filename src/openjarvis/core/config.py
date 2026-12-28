@@ -1765,10 +1765,20 @@ class SpeechConfig:
     # ``tts_decode_steps`` 0 keeps the default (1); more LSD steps can
     # improve quality but slow synthesis. ``tts_quantize`` applies int8
     # quantization to the transformer (~48% less RAM, ~27% faster upstream).
+    # ``tts_eos_threshold`` 0 keeps the model default (per-model, e.g. -1.0
+    # for the *_refl variants); higher makes endings fuller but risks a
+    # trailing utterance, lower clips sooner. ``tts_noise_clamp`` 0 keeps
+    # unclamped noise sampling; a positive value truncates the noise
+    # distribution for more stable generation.
+    # ``tts_frames_after_eos`` 0 keeps the per-text auto value; a positive
+    # value lengthens the natural audio decay after each sentence ends.
     tts_model: str = ""
     tts_temperature: float = 0.0
     tts_decode_steps: int = 0
     tts_quantize: bool = False
+    tts_eos_threshold: float = 0.0
+    tts_noise_clamp: float = 0.0
+    tts_frames_after_eos: int = 0
     # faster-whisper decode width; 1 (greedy) is ~2-3x faster with little
     # accuracy loss on short voice commands. 0/empty keeps the backend default.
     beam_size: int = 5

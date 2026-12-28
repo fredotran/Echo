@@ -179,6 +179,10 @@ def play_wav(
         device=device,
     ) as out:
         try:
+            # Prime the fresh stream with ~50 ms of silence: opening a new
+            # PortAudio stream can emit a start pop on some drivers right as
+            # the first real samples play — absorb it under silence instead.
+            out.write(np.zeros(int(sr * 0.05), dtype="float32"))
             for offset in range(0, data.size, chunk):
                 if abort_event.is_set():
                     break

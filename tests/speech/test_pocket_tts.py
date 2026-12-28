@@ -53,11 +53,11 @@ class FakeModel:
         return {"voice": voice}
 
     def generate_audio(self, state, text, **kwargs):
-        self.generated.append(("full", state, text))
+        self.generated.append(("full", state, text, kwargs))
         return FakeTensor([0.0] * 2400)  # 0.1 s of audio
 
     def generate_audio_stream(self, state, text, **kwargs):
-        self.generated.append(("stream", state, text))
+        self.generated.append(("stream", state, text, kwargs))
         for _ in range(3):
             yield FakeTensor([0.0] * 800)
 
@@ -218,6 +218,41 @@ def test_nonpositive_knobs_fall_back_to_defaults(monkeypatch):
     assert FakeModel.load_kwargs == [{}]
 
 
+def test_eos_threshold_and_noise_clamp_reach_load_model(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    backend = PocketTTSBackend(eos_threshold=-0.5, noise_clamp=3.0)
+    backend.synthesize("hello", voice_id="alba")
+    assert FakeModel.load_kwargs == [
+        {"eos_threshold": -0.5, "noise_clamp": 3.0}
+    ]
+
+
+def test_frames_after_eos_reaches_generation(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    backend = PocketTTSBackend(frames_after_eos=8)
+    backend.synthesize("hello", voice_id="alba")
+    _, chunks = backend.synthesize_stream("hi", voice_id="alba")
+    list(chunks)  # consume the generator so generate_audio_stream runs
+    model = backend._models["english"]
+    assert model.generated[0][3] == {"frames_after_eos": 8}
+    assert model.generated[1][3] == {"frames_after_eos": 8}
+
+
+def test_frames_after_eos_defaults_to_auto(monkeypatch):
+    _fake_package(monkeypatch)
+    from openjarvis.speech.pocket_tts import PocketTTSBackend
+
+    backend = PocketTTSBackend()
+    backend.synthesize("hello", voice_id="alba")
+    model = backend._models["english"]
+    # None keeps the upstream per-text auto value.
+    assert model.generated[0][3] == {"frames_after_eos": None}
+
+
 def test_discovery_passes_speech_config_knobs(monkeypatch):
     _fake_package(monkeypatch)
     from openjarvis.speech._tts_discovery import get_tts_backend
@@ -231,6 +266,9 @@ def test_discovery_passes_speech_config_knobs(monkeypatch):
         tts_temperature=0.45,
         tts_decode_steps=2,
         tts_quantize=True,
+        tts_eos_threshold=-0.5,
+        tts_noise_clamp=0.0,
+        tts_frames_after_eos=6,
     )
     config = types.SimpleNamespace(speech=speech)
     backend = get_tts_backend("pocket_tts", config=config, attempted=set())
@@ -240,3 +278,6 @@ def test_discovery_passes_speech_config_knobs(monkeypatch):
     assert backend._temp == 0.45
     assert backend._sampler_decode_steps == 2
     assert backend._quantize is True
+    assert backend._eos_threshold == -0.5
+    assert backend._noise_clamp is None
+    assert backend._frames_after_eos == 6

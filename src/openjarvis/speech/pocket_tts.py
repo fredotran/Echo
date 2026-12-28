@@ -69,6 +69,9 @@ class PocketTTSBackend(TTSBackend):
         temp: float | None = None,
         sampler_decode_steps: int = 0,
         quantize: bool = False,
+        eos_threshold: float | None = None,
+        noise_clamp: float | None = None,
+        frames_after_eos: int = 0,
     ) -> None:
         if max_cached_models < 1:
             raise ValueError("max_cached_models must be at least 1")
@@ -84,6 +87,11 @@ class PocketTTSBackend(TTSBackend):
             sampler_decode_steps if sampler_decode_steps > 0 else 0
         )
         self._quantize = quantize
+        self._eos_threshold = eos_threshold
+        self._noise_clamp = noise_clamp
+        # 0 keeps the upstream per-text auto value; >0 fixes the number of
+        # audio frames generated after end-of-sequence detection.
+        self._frames_after_eos = frames_after_eos if frames_after_eos > 0 else None
         self._models: OrderedDict[str, Any] = OrderedDict()
         self._voice_states: OrderedDict[Tuple[int, str], Any] = OrderedDict()
         # Generation is documented as not thread-safe by upstream; inference
@@ -125,6 +133,10 @@ class PocketTTSBackend(TTSBackend):
                     load_kwargs["sampler_decode_steps"] = self._sampler_decode_steps
                 if self._quantize:
                     load_kwargs["quantize"] = True
+                if self._eos_threshold is not None:
+                    load_kwargs["eos_threshold"] = self._eos_threshold
+                if self._noise_clamp is not None:
+                    load_kwargs["noise_clamp"] = self._noise_clamp
                 model = TTSModel.load_model(language=language, **load_kwargs)
             except Exception as exc:
                 raise RuntimeError(
@@ -196,7 +208,9 @@ class PocketTTSBackend(TTSBackend):
 
         model, state, language = self._resolve(voice_id, speed)
         with self._lock:
-            audio = model.generate_audio(state, text)
+            audio = model.generate_audio(
+                state, text, frames_after_eos=self._frames_after_eos
+            )
         samples = audio.detach().cpu().numpy()
 
         buf = io.BytesIO()
@@ -236,7 +250,9 @@ class PocketTTSBackend(TTSBackend):
             import numpy as np
 
             with self._lock:
-                for chunk in model.generate_audio_stream(state, text):
+                for chunk in model.generate_audio_stream(
+                    state, text, frames_after_eos=self._frames_after_eos
+                ):
                     yield chunk.detach().cpu().numpy().astype(np.float32, copy=False)
 
         return sample_rate, _chunks()

@@ -48,6 +48,8 @@ def backend_kwargs(
     if key == "pocket_tts" and config is not None:
         speech = getattr(config, "speech", None)
         if speech is not None:
+            eos_threshold = float(getattr(speech, "tts_eos_threshold", 0.0) or 0.0)
+            noise_clamp = float(getattr(speech, "tts_noise_clamp", 0.0) or 0.0)
             return {
                 "default_language": (
                     getattr(speech, "tts_model", "") or "english"
@@ -57,6 +59,11 @@ def backend_kwargs(
                     getattr(speech, "tts_decode_steps", 0) or 0
                 ),
                 "quantize": bool(getattr(speech, "tts_quantize", False)),
+                "eos_threshold": eos_threshold or None,
+                "noise_clamp": noise_clamp or None,
+                "frames_after_eos": int(
+                    getattr(speech, "tts_frames_after_eos", 0) or 0
+                ),
             }
     return {}
 
