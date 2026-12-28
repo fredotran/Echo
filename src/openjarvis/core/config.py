@@ -1463,13 +1463,19 @@ class VoiceChannelConfig:
     # TTS voice itself can occasionally trigger this — set to false to disable.
     barge_in: bool = True
     # Short spoken acknowledgement played right after a barge-in, before the
-    # follow-up window opens — the Jarvis-style "Yes, sir?". Set to an empty
-    # string to cut playback without acknowledging.
-    barge_in_ack: str = "Yes, sir?"
+    # follow-up window opens — the Jarvis-style "Yes, sir?". Empty/unset
+    # picks one of the built-in acknowledgements at random; a string is
+    # spoken verbatim; a TOML array picks randomly from your own list; an
+    # empty array cuts playback without acknowledging.
+    barge_in_ack: str | list[str] = ""
     # Optional semitone shift applied to the barge-in acknowledgement only —
     # negative values sound deeper. 0 keeps the backend's natural pitch and
     # the shift preserves the clip's duration (resample + WSOLA).
     barge_in_ack_semitones: float = 0.0
+    # Beat inserted between cutting the reply and the acknowledgement, in
+    # seconds — a human pause so the ack doesn't land on the interrupted
+    # sentence's tail. 0 speaks immediately (the historical behavior).
+    barge_in_ack_delay_seconds: float = 0.6
     # After a barge-in, "Yes, sir?" expects an immediate answer: this is the
     # maximum time to wait for speech to start before returning to the wake
     # word (the normal follow_up_seconds applies to full replies). Set to 0

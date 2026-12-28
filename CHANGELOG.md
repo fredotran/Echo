@@ -40,8 +40,9 @@ against a local Ollama model).
 chat LLM is preloaded and refreshed against Ollama's 5-minute keep-alive
 eviction, and the STT/TTS models warm up in the background — the first reply
 no longer pays whisper + torch/Kokoro load time (~4 s measured). Barge-in is
-acknowledged with a spoken `barge_in_ack` ("Yes, sir?" by default,
-interruptible by a second wake word, `""` disables), and the post-barge-in
+acknowledged with a spoken `barge_in_ack` (a random "yes, sir"-style
+variant by default, interruptible by a second wake word, `[]` disables),
+and the post-barge-in
 follow-up window gets its own short `barge_in_timeout_seconds` (2 s) since an
 acknowledgement expects an immediate answer.
 
@@ -185,7 +186,12 @@ matched as whole words on burst-gated STT checks of the playback window —
 the listener transcribes only when your voice stands out from the speaker
 bleed, drops to a slow safety-net cadence on pure TTS audio, and logs every
 transcript at debug level for trigger tuning. `barge_in_ack_semitones`
-pitch-shifts the spoken acknowledgement (negative = deeper).
+pitch-shifts the spoken acknowledgement (negative = deeper), and
+`barge_in_ack_delay_seconds` (0.6 s) inserts a human beat between cutting
+the reply and the ack so it doesn't land on the interrupted tail.
+`barge_in_ack` itself takes the same string-or-array form: unset picks one
+of eight built-in "yes, sir"-style variants at random, a string is spoken
+verbatim, an array is your own pool, `[]` plays nothing.
 
 **Startup greeting and always-listening idle.** `startup_greeting` (default
 `true`) answers the session's first wake-word detection with one randomly
@@ -202,7 +208,10 @@ is matched on the raw transcript before the wake word is stripped, so the
 phrase can contain the assistant's name. On a match Hydro speaks a farewell
 — a random built-in pool by default, or `exit_reply` (string, array, or
 `[]` for silence) — then sets `exit_requested` and `jarvis hydro` shuts
-down cleanly. An optional `on_exit` callback covers embedded uses.
+down cleanly. With `barge_in_phrase` configured, the exit command is also
+heard mid-reply: the barge-in STT listener checks playback transcripts for
+it, cuts the reply and goes straight to the farewell. An optional `on_exit`
+callback covers embedded uses.
 
 **Gated tools ask aloud on the voice channel.** Confirmation-gated tools
 (`requires_confirmation` or `[security] confirm_tools`) now prompt yes/no

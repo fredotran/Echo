@@ -12,7 +12,7 @@ query the knowledge base, and delegate whole tasks to managed agents.
   (`startup_greeting`); with `always_listening` the name is only needed
   once: after the first detection, any sustained speech opens a turn.
   Barge-in trigger phrases (`barge_in_phrase = ["ok stop", "wait a minute"]`)
-  cut a reply short, answered by a spoken "Yes, sir?" acknowledgement.
+  cut a reply short, answered by a short spoken acknowledgement.
 - **Exit command** — `exit_phrase = "hydro out"` ends the session: a random
   farewell is spoken (`exit_reply` overrides) and `jarvis hydro` shuts down.
 - **Ears** — sherpa-onnx Parakeet TDT transcription on CPU (Faster-Whisper

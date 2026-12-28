@@ -108,6 +108,20 @@ _FAREWELL_PHRASES = (
     "That is all. Have a pleasant day.",
 )
 
+# Barge-in acknowledgement: one of these is picked at random when
+# ``barge_in_ack`` is empty — the short "I'm listening" beat before the
+# follow-up window opens. A configured string or list overrides.
+_BARGE_ACK_PHRASES = (
+    "Yes, sir?",
+    "Go ahead, sir.",
+    "I'm listening, sir.",
+    "At your service.",
+    "Right you are, sir.",
+    "Tell me, sir.",
+    "Very well, sir.",
+    "Indeed, sir?",
+)
+
 # Fixed-interval checks alone mostly transcribe Hydro's own voice: the mic
 # hears the TTS bleed for the whole reply, so the absolute floor above
 # cannot isolate the user. _BargeBurstGate tracks a slow EMA of the bleed
@@ -539,6 +553,10 @@ class VoiceChannel(BaseChannel):
         # playback loops stop at their next chunk boundary.
         self._speak_abort = threading.Event()
         self._interrupted_at = 0.0
+        # Set by the barge-in listener when an exit phrase is heard during
+        # playback — consumed by the reply/greeting finally to shut down
+        # instead of opening the follow-up window.
+        self._exit_during_playback = False
         self._barge_thread: Optional[threading.Thread] = None
         self._barge_stop = threading.Event()
         self._barge_started_at = 0.0
@@ -687,11 +705,17 @@ class VoiceChannel(BaseChannel):
             finally:
                 interrupted = was_aborted or self._speak_abort.is_set()
                 self._stop_barge_listener()
+                # An exit phrase heard during playback shuts the channel
+                # down right away — no ack, no follow-up window.
+                if interrupted and self._exit_during_playback:
+                    self._exit_during_playback = False
+                    self._handle_exit_command()
+                    return ok
                 # A barge-in earns a short spoken acknowledgement before the
                 # follow-up window opens — only on the voice thread, where
                 # _after_turn will actually start listening again. The barge
                 # listener is re-armed so a second wake word can cut the ack.
-                ack = self._voice_cfg.barge_in_ack.strip()
+                ack = self._barge_ack_text()
                 ack_spoken = False
                 if (
                     interrupted
@@ -701,30 +725,51 @@ class VoiceChannel(BaseChannel):
                     and threading.current_thread() is self._thread
                 ):
                     self._speak_abort.clear()
-                    self._start_barge_listener()
-                    # The ack plays after the abort, so the post-playback
-                    # gate below must be anchored to ITS end — gating from
-                    # _interrupted_at left the ack's own tail ungated and
-                    # Parakeet could transcribe "Yes, sir?" into the
-                    # follow-up utterance (Hydro answering itself).
-                    ack_spoken = True
-                    try:
-                        self._speak(
-                            ack,
-                            pitch_semitones=float(
-                                getattr(
-                                    self._voice_cfg,
-                                    "barge_in_ack_semitones",
-                                    0.0,
-                                )
-                                or 0.0
-                            ),
+                    # A human beat between cutting the reply and answering —
+                    # without it the ack lands on the interrupted sentence's
+                    # tail and sounds rushed. wait() returns True when
+                    # shutdown was requested during the pause: skip the ack.
+                    delay = float(
+                        getattr(
+                            self._voice_cfg,
+                            "barge_in_ack_delay_seconds",
+                            0.0,
                         )
-                    except Exception:
-                        logger.debug("Barge-in acknowledgement failed", exc_info=True)
-                    finally:
-                        self._stop_barge_listener()
-                        self._speak_abort.clear()
+                        or 0.0
+                    )
+                    if delay <= 0 or not self._stop_event.wait(delay):
+                        self._start_barge_listener()
+                        # The ack plays after the abort, so the post-playback
+                        # gate below must be anchored to ITS end — gating from
+                        # _interrupted_at left the ack's own tail ungated and
+                        # Parakeet could transcribe "Yes, sir?" into the
+                        # follow-up utterance (Hydro answering itself).
+                        ack_spoken = True
+                        try:
+                            self._speak(
+                                ack,
+                                pitch_semitones=float(
+                                    getattr(
+                                        self._voice_cfg,
+                                        "barge_in_ack_semitones",
+                                        0.0,
+                                    )
+                                    or 0.0
+                                ),
+                            )
+                        except Exception:
+                            logger.debug(
+                                "Barge-in acknowledgement failed", exc_info=True
+                            )
+                        finally:
+                            self._stop_barge_listener()
+                            self._speak_abort.clear()
+                # The exit phrase may also have cut the acknowledgement
+                # itself — same shutdown path as above.
+                if self._exit_during_playback:
+                    self._exit_during_playback = False
+                    self._handle_exit_command()
+                    return ok
                 # The follow-up command must not be eaten by the anti-feedback
                 # gate. The gate is anchored to the moment playback was
                 # actually cut — synthesis teardown can take hundreds of ms
@@ -943,6 +988,10 @@ class VoiceChannel(BaseChannel):
             interrupted = self._speak_abort.is_set()
             self._stop_barge_listener()
             self._speak_abort.clear()
+            if interrupted and self._exit_during_playback:
+                self._exit_during_playback = False
+                self._handle_exit_command()
+                return
             if interrupted:
                 remaining = (
                     self._interrupted_at + _BARGE_TAIL_GATE_SECONDS - time.time()
@@ -1270,6 +1319,21 @@ class VoiceChannel(BaseChannel):
         string-or-list form as ``barge_in_phrase``."""
         return self._phrase_list(getattr(self._voice_cfg, "exit_phrase", ""))
 
+    def _barge_ack_text(self) -> str:
+        """Barge-in acknowledgement: configured phrase(s), else a random
+        built-in "yes, sir"-style reply.
+
+        ``barge_in_ack`` empty/unset draws from ``_BARGE_ACK_PHRASES``; a
+        string is spoken verbatim; a non-empty list picks randomly; an
+        empty list means no acknowledgement.
+        """
+        raw = getattr(self._voice_cfg, "barge_in_ack", "")
+        if isinstance(raw, (list, tuple)):
+            phrases = [str(p).strip() for p in raw if str(p).strip()]
+            return random.choice(phrases) if phrases else ""
+        text = str(raw or "").strip()
+        return text or random.choice(_BARGE_ACK_PHRASES)
+
     def _barge_listen(self) -> None:
         if self._barge_phrases():
             self._barge_listen_phrase()
@@ -1396,6 +1460,18 @@ class VoiceChannel(BaseChannel):
                         "Barge-in: phrase heard during playback (%r)",
                         text.strip(),
                     )
+                    self._request_interrupt()
+                    return
+                # The exit command works mid-reply too: cut playback and
+                # let the reply's finally route to shutdown. Only the STT
+                # phrase mode can hear it — the wake-word listener scores
+                # single-word detections and cannot match a phrase.
+                if self._exit_phrase_match(text):
+                    logger.info(
+                        "Exit phrase heard during playback (%r)",
+                        text.strip(),
+                    )
+                    self._exit_during_playback = True
                     self._request_interrupt()
                     return
         except Exception:

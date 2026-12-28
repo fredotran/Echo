@@ -109,9 +109,14 @@ barge_in = true             # say the wake word mid-reply to interrupt it
 barge_in_phrase = ""        # e.g. "ok stop" — STT keyword barge-in instead
                             # of the wake word; a TOML array gives several
                             # triggers: ["ok stop", "attends"] (see notes)
-barge_in_ack = "Yes, sir?"  # spoken ack after a barge-in; "" to disable
+barge_in_ack = ""         # spoken ack after a barge-in: "" picks one of the
+                            # 8 built-in variants at random; a string is spoken
+                            # verbatim; a TOML array picks from your own list;
+                            # [] disables the acknowledgement
 barge_in_ack_semitones = 0.0  # pitch shift on the ack only — negative is
                             # deeper (-2 ≈ two semitones down), duration kept
+barge_in_ack_delay_seconds = 0.6  # human beat between cutting the reply and
+                            # the ack — 0 speaks immediately
 startup_greeting = true       # one random greeting on the first wake word;
                             # interruptible like any reply
 always_listening = false      # after the first wake, sustained speech opens
@@ -258,14 +263,18 @@ text channels.
     second after you stop talking.
 
   In both modes playback stops within a few hundred milliseconds, Hydro
-  answers with a short acknowledgement (`barge_in_ack`, "Yes, sir?" by
-  default), and the follow-up window opens for your next command, like a
-  real conversation. Since the ack expects an immediate answer,
-  `barge_in_timeout_seconds` (2 s by default) caps how long Hydro waits for
-  you to start speaking before returning to the wake word — set it to 0 to
-  reuse `follow_up_seconds` instead. Set `barge_in = false` to disable
-  interruptions entirely, or `barge_in_ack = ""` to cut playback without the
-  spoken acknowledgement.
+  pauses for `barge_in_ack_delay_seconds` (0.6 s by default — a human beat
+  so the ack doesn't land on the interrupted sentence's tail), answers
+  with a short acknowledgement picked at random from the built-in
+  "yes, sir"-style variants (`barge_in_ack`; a string speaks that exact
+  phrase, a TOML array your own pool), and the follow-up window opens for
+  your next command, like a real conversation. Since the ack expects an
+  immediate answer, `barge_in_timeout_seconds` (2 s by default) caps how
+  long Hydro waits for you to start speaking before returning to the wake
+  word — set it to 0 to reuse `follow_up_seconds` instead. Set
+  `barge_in = false` to disable interruptions entirely, or
+  `barge_in_ack = []` to cut playback without the spoken
+  acknowledgement.
 - **Follow-ups.** After a reply you have `follow_up_seconds` to answer back
   without repeating the wake word.
 - **Always listening.** With `always_listening = true`, the wake word only
@@ -281,8 +290,11 @@ text channels.
   is stripped — so the phrase can contain the assistant's name. On a match
   Hydro speaks a farewell — a random built-in one, or your `exit_reply`
   (string, array, or `[]` for silence) — and shuts down; the `jarvis hydro`
-  process then exits. It is only heard while listening for a turn, not
-  mid-reply — say a barge-in phrase first, then the exit command. Empty
+  process then exits. With `barge_in_phrase` configured, the exit command
+  also works mid-reply: the barge-in STT listener checks every playback
+  transcript for it, cuts the reply and goes straight to the farewell — no
+  acknowledgement, no follow-up window. (In wake-word barge mode there is
+  no STT during playback, so exit stays listening-only.) Empty
   `exit_phrase` disables.
 - **Acknowledgement.** A short beep confirms the wake word was heard; set
   `acknowledgement_beep = false` to disable it.

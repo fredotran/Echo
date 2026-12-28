@@ -13,6 +13,7 @@ import pytest
 
 from openjarvis.channels._stubs import ChannelStatus
 from openjarvis.channels.voice import (
+    _BARGE_ACK_PHRASES,
     VoiceChannel,
     VoiceState,
     _BargeBurstGate,
@@ -109,6 +110,8 @@ def _voice_config(**overrides) -> VoiceChannelConfig:
         # Tests opt into the startup greeting explicitly — every connect()
         # would otherwise spend a TTS turn saying hello first.
         "startup_greeting": False,
+        # No artificial beat before the barge-in ack — keeps tests fast.
+        "barge_in_ack_delay_seconds": 0.0,
     }
     defaults.update(overrides)
     return VoiceChannelConfig(**defaults)
@@ -380,6 +383,53 @@ def test_exit_phrase_shuts_down_channel(monkeypatch):
     assert channel.status() == ChannelStatus.DISCONNECTED
 
 
+def test_exit_phrase_during_playback_shuts_down(monkeypatch):
+    """An exit phrase heard by the barge-in STT listener cuts playback and
+    shuts the channel down — no ack, no follow-up window."""
+    # Same cadence shrink as the barge-in phrase tests: speech-only audio
+    # never forms a burst, so checks ride the (stretched) idle interval.
+    monkeypatch.setattr(
+        "openjarvis.channels.voice._BARGE_STT_IDLE_INTERVAL_SECONDS", 0.3
+    )
+    monkeypatch.setattr("openjarvis.channels.voice._BARGE_STT_INTERVAL_SECONDS", 0.3)
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch,
+        follow_up_seconds=15.0,
+        barge_in_phrase="ok stop",  # phrase mode → STT checks run
+        exit_phrase="echo out",
+        exit_reply="Goodbye, sir.",
+        stt_text="hello",
+    )
+    _blocking_reply_play(monkeypatch, channel, played)
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "Réponse assez longue pour être coupée net.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)  # turn transcript is "hello" → reply plays
+
+    _wait_for_barge_listener(channel)
+    time.sleep(0.05)  # let the listener drain to live audio
+    stt.text = "echo out"  # barge-in checks now hear the exit phrase
+    for _ in range(14):  # ~1.1 s of speech — past the 1 s minimum window
+        capture.feed(SPEECH)
+        time.sleep(0.08)
+
+    assert channel.exit_requested.wait(
+        timeout=5
+    ), "exit phrase during playback never fired"
+    channel.disconnect()
+
+    assert played.is_set()
+    assert tts.synthesized[-1] == "Goodbye, sir."  # farewell last — no ack
+    assert channel.status() == ChannelStatus.DISCONNECTED
+
+
 def test_input_gated_after_playback(monkeypatch):
     channel, capture, _, _, played = _make_channel(monkeypatch)
 
@@ -484,6 +534,7 @@ def test_config_section_parses(tmp_path):
         "barge_in = false\n"
         'barge_in_ack = "Oui ?"\n'
         "barge_in_ack_semitones = -2.5\n"
+        "barge_in_ack_delay_seconds = 1.25\n"
         "barge_in_timeout_seconds = 3.5\n"
         'barge_in_phrase = "stop net"\n'
         "startup_greeting = false\n"
@@ -500,6 +551,7 @@ def test_config_section_parses(tmp_path):
     assert config.channel.voice.barge_in is False
     assert config.channel.voice.barge_in_ack == "Oui ?"
     assert config.channel.voice.barge_in_ack_semitones == pytest.approx(-2.5)
+    assert config.channel.voice.barge_in_ack_delay_seconds == pytest.approx(1.25)
     assert config.channel.voice.barge_in_timeout_seconds == pytest.approx(3.5)
     assert config.channel.voice.barge_in_phrase == "stop net"
     assert config.channel.voice.startup_greeting is False
@@ -508,8 +560,9 @@ def test_config_section_parses(tmp_path):
     assert config.channel.voice.exit_phrase == "hydro out"
     assert config.channel.voice.exit_reply == "Au revoir, monsieur."
     assert VoiceChannelConfig().barge_in is True
-    assert VoiceChannelConfig().barge_in_ack == "Yes, sir?"
+    assert VoiceChannelConfig().barge_in_ack == ""
     assert VoiceChannelConfig().barge_in_ack_semitones == 0.0
+    assert VoiceChannelConfig().barge_in_ack_delay_seconds == pytest.approx(0.6)
     assert VoiceChannelConfig().barge_in_timeout_seconds == pytest.approx(2.0)
     assert VoiceChannelConfig().barge_in_phrase == ""
     assert VoiceChannelConfig().startup_greeting is True
@@ -755,7 +808,9 @@ def _wait_for_listening(channel, timeout=5):
 
 def test_barge_in_wake_word_interrupts_reply(monkeypatch):
     channel, capture, stt, tts, played = _make_channel(
-        monkeypatch, follow_up_seconds=15.0
+        monkeypatch,
+        follow_up_seconds=15.0,
+        barge_in_ack_delay_seconds=0.05,  # exercises the pre-ack beat
     )
     _blocking_reply_play(monkeypatch, channel, played)
 
@@ -786,7 +841,7 @@ def test_barge_in_wake_word_interrupts_reply(monkeypatch):
     # spoken, and the follow-up window is open for the next command. The
     # producer may already have synthesized the second sentence — playback
     # is what the abort actually stops.
-    assert tts.synthesized[-1] == "Yes, sir?"
+    assert tts.synthesized[-1] in _BARGE_ACK_PHRASES
     assert stt.calls == 1
 
 
@@ -856,9 +911,9 @@ def test_barge_in_can_be_disabled(monkeypatch):
 
 
 def test_barge_in_ack_can_be_disabled(monkeypatch):
-    """An empty barge_in_ack cuts playback without the spoken acknowledgement."""
+    """An empty barge_in_ack list cuts playback without the acknowledgement."""
     channel, capture, stt, tts, played = _make_channel(
-        monkeypatch, follow_up_seconds=15.0, barge_in_ack=""
+        monkeypatch, follow_up_seconds=15.0, barge_in_ack=[]
     )
     _blocking_reply_play(monkeypatch, channel, played)
 
@@ -884,6 +939,22 @@ def test_barge_in_ack_can_be_disabled(monkeypatch):
     assert played.is_set()
     assert abort_still_set
     assert len(tts.synthesized) == 1
+
+
+def test_barge_ack_text_resolution(monkeypatch):
+    """``barge_in_ack`` resolution: unset -> built-in pool, string ->
+    verbatim, list -> random pick, empty list -> no acknowledgement."""
+    channel, *_ = _make_channel(monkeypatch)
+    assert channel._barge_ack_text() in _BARGE_ACK_PHRASES
+
+    channel, *_ = _make_channel(monkeypatch, barge_in_ack="Oui ?")
+    assert channel._barge_ack_text() == "Oui ?"
+
+    channel, *_ = _make_channel(monkeypatch, barge_in_ack=["Un.", "Deux."])
+    assert channel._barge_ack_text() in ("Un.", "Deux.")
+
+    channel, *_ = _make_channel(monkeypatch, barge_in_ack=[])
+    assert channel._barge_ack_text() == ""
 
 
 def _barged_turn(monkeypatch, channel, capture, played):
@@ -1005,7 +1076,7 @@ def test_barge_in_phrase_interrupts_reply(monkeypatch):
 
     assert played.is_set()
     assert channel.voice_state == VoiceState.LISTENING
-    assert tts.synthesized[-1] == "Yes, sir?"
+    assert tts.synthesized[-1] in _BARGE_ACK_PHRASES
     assert stt.calls >= 2  # utterance + at least one barge-in check
 
 
@@ -1046,7 +1117,7 @@ def test_barge_in_phrase_list_interrupts_reply(monkeypatch):
 
     assert played.is_set()
     assert channel.voice_state == VoiceState.LISTENING
-    assert tts.synthesized[-1] == "Yes, sir?"
+    assert tts.synthesized[-1] in _BARGE_ACK_PHRASES
     assert stt.calls >= 2
 
 
@@ -1287,7 +1358,7 @@ def test_barge_in_phrase_burst_check_interrupts_reply(monkeypatch):
 
     assert played.is_set()
     assert channel.voice_state == VoiceState.LISTENING
-    assert tts.synthesized[-1] == "Yes, sir?"
+    assert tts.synthesized[-1] in _BARGE_ACK_PHRASES
     assert stt.calls >= 2  # utterance + the burst-triggered barge-in check
 
 
@@ -1867,7 +1938,7 @@ def test_barge_in_ack_gates_its_own_tail(monkeypatch):
     gate_vs_interrupt = channel._input_gate_until - channel._interrupted_at
     channel.disconnect()
 
-    assert tts.synthesized[-1] == "Yes, sir?"
+    assert tts.synthesized[-1] in _BARGE_ACK_PHRASES
     # ~post_playback_gate_seconds (0.4) still running just after LISTENING
     # opens — impossible under the old _interrupted_at + 0.15 s anchor.
     assert gate_remaining > 0.2
