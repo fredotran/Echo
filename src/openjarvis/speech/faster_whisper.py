@@ -103,11 +103,28 @@ class FasterWhisperBackend(SpeechBackend):
             )
             raise ImportError(self._last_error)
         compute_type = self._resolve_compute_type()
-        self._model = WhisperModel(
-            self._model_size,
-            device=self._device,
-            compute_type=compute_type,
-        )
+        try:
+            self._model = WhisperModel(
+                self._model_size,
+                device=self._device,
+                compute_type=compute_type,
+            )
+        except RuntimeError as exc:
+            # Co-resident inference servers (e.g. an ik_llama.cpp escalation
+            # model) can leave too little VRAM for Whisper; degrade to CPU
+            # int8 instead of failing the health check outright.
+            if self._device != "auto" or "out of memory" not in str(exc).lower():
+                raise
+            logger.warning(
+                "CUDA out of memory loading Faster-Whisper; "
+                "falling back to CPU (int8): %s",
+                exc,
+            )
+            self._model = WhisperModel(
+                self._model_size, device="cpu", compute_type="int8"
+            )
+            self._device = "cpu"
+            self._compute_type = "int8"
 
     def transcribe(
         self,
@@ -173,10 +190,13 @@ class FasterWhisperBackend(SpeechBackend):
                             "failed to load",
                         )
                     )
-                    if self._device != "auto" or not missing_cuda_library:
+                    cuda_oom = "out of memory" in message
+                    if self._device != "auto" or not (
+                        missing_cuda_library or cuda_oom
+                    ):
                         raise
                     logger.warning(
-                        "CUDA library unavailable for Faster-Whisper; "
+                        "CUDA unavailable for Faster-Whisper; "
                         "falling back to CPU (int8): %s",
                         exc,
                     )
