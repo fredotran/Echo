@@ -265,6 +265,65 @@ def split_for_speech(text: str) -> List[str]:
     return chunks or [text]
 
 
+def _split_oversized(chunk: str, max_chars: int) -> List[str]:
+    """Split *chunk* at clause boundaries until each piece fits *max_chars*.
+
+    ``split_for_speech`` only breaks on sentence punctuation, so a single
+    long sentence can still exceed the TTS backend's per-call token budget
+    — Pocket TTS then warns about skipped words and may fail to reach EOS.
+    Pieces are cut after the last clause punctuation inside the window,
+    else after the last space, else hard-cut. ``max_chars <= 0`` disables
+    splitting.
+    """
+    if max_chars <= 0:
+        return [chunk]
+    pieces: List[str] = []
+    rest = chunk.strip()
+    while len(rest) > max_chars:
+        window = rest[:max_chars]
+        cut = max(
+            (m.end() for m in re.finditer(r"[,;:—–]\s", window)),
+            default=0,
+        )
+        if cut <= 0:
+            space = window.rfind(" ")
+            cut = space + 1 if space > 0 else max_chars
+        pieces.append(rest[:cut].strip())
+        rest = rest[cut:].strip()
+    if rest:
+        pieces.append(rest)
+    return pieces or [chunk]
+
+
+def _flatten_markdown_tables(text: str) -> str:
+    """Rewrite markdown table rows as speakable lines.
+
+    A ``| a | b |`` row carries no sentence punctuation, so a whole
+    comparison table reaches TTS as one giant unbreakable chunk — the
+    upstream text chunker then overruns its token budget and generation
+    can fail without EOS. Each row becomes ``cell, cell, cell.`` so the
+    sentence splitter keeps rows separate, and ``|---|`` separator rows
+    are dropped entirely. Runs while newlines are still intact.
+    """
+    out: List[str] = []
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if (
+            stripped.startswith("|")
+            and stripped.endswith("|")
+            and len(stripped) > 1
+        ):
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            if all(re.fullmatch(r":?-+:?", c) for c in cells if c):
+                continue  # |---|---| separator row
+            spoken = ", ".join(c for c in cells if c)
+            if spoken:
+                out.append(spoken + ".")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def speakable_text(text: str) -> str:
     """Strip markup that must not be read aloud (markdown, code, links)."""
     text = re.sub(r"```[^\n]*\n?.*?```", " ", text, flags=re.DOTALL)
@@ -275,6 +334,7 @@ def speakable_text(text: str) -> str:
     # words ("est-il" must survive).
     text = re.sub(r"(?m)^\s*[#>\-+•*]+\s+", "", text)
     text = re.sub(r"[*_]+", "", text)
+    text = _flatten_markdown_tables(text)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
@@ -1785,7 +1845,8 @@ class VoiceChannel(BaseChannel):
             raise RuntimeError(
                 "No TTS backend available — install the voice extras (kokoro)"
             )
-        want_backend, voice_id, speed = voice_preferences(self._get_config())
+        config = self._get_config()
+        want_backend, voice_id, speed = voice_preferences(config)
         active = getattr(tts, "backend_id", "") or ""
         if active != want_backend:
             voice_id = default_voice_for(active)
@@ -1794,7 +1855,20 @@ class VoiceChannel(BaseChannel):
             synth_kwargs["voice_id"] = voice_id
 
         stream_fn = getattr(tts, "synthesize_stream", None)
-        chunks = [c for c in split_for_speech(speakable_text(item["text"])) if c]
+        raw_chunks = [c for c in split_for_speech(speakable_text(item["text"])) if c]
+        # The TTS backend caps each call by tokens (upstream default ~50,
+        # configurable via speech.tts_chunk_tokens ≈ 3.5 chars/token): an
+        # unbreakable chunk over budget warns and can fail to reach EOS.
+        speech_cfg = getattr(config, "speech", None)
+        chunk_tokens = int(getattr(speech_cfg, "tts_chunk_tokens", 0) or 0)
+        char_cap = int(chunk_tokens * 3.5) if chunk_tokens > 0 else 200
+        groups = [_split_oversized(c, char_cap) for c in raw_chunks]
+        chunks = [piece for group in groups for piece in group]
+        # Flat index of each group's last piece — sentence pauses fire only
+        # at original sentence boundaries, never mid-sentence.
+        group_end = {
+            sum(len(g) for g in groups[: i + 1]) - 1 for i in range(len(groups))
+        }
         semitones = float(item.get("pitch_semitones") or 0.0)
         for index, chunk in enumerate(chunks):
             if stale():
@@ -1851,7 +1925,9 @@ class VoiceChannel(BaseChannel):
                 yield ("audio", sample_rate, data)
             # Punctuation-aware breathing room between sentences — emitted
             # as a pause step so collected audio stays identical to live.
-            if index < len(chunks) - 1 and not stale():
+            # Only at original sentence boundaries: pieces of an oversized
+            # chunk play back-to-back with no pause inserted mid-sentence.
+            if index in group_end and index < len(chunks) - 1 and not stale():
                 pause = self._sentence_pause_seconds(chunk)
                 if pause > 0:
                     yield ("pause", pause)

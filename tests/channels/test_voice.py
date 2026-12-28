@@ -17,6 +17,7 @@ from openjarvis.channels.voice import (
     VoiceChannel,
     VoiceState,
     _BargeBurstGate,
+    _split_oversized,
     speakable_text,
 )
 from openjarvis.core.config import VoiceChannelConfig
@@ -516,6 +517,46 @@ def test_speakable_text_strips_markup():
     text = speakable_text("Texte\n```python\ndef foo(): pass\n```\nfin")
     assert "def foo" not in text
     assert speakable_text("# Titre\n- item") == "Titre item"
+
+
+def test_speakable_text_flattens_markdown_tables():
+    table = (
+        "Voici le comparatif.\n"
+        "| Issue | Le Pen | Attal |\n"
+        "|-------|--------|-------|\n"
+        "| Immigration | Frontières | Régularisation |\n"
+        "| Économie | Protectionnisme | Compétitivité |\n"
+    )
+    text = speakable_text(table)
+    assert "|" not in text
+    assert "---" not in text
+    assert "Issue, Le Pen, Attal." in text
+    assert "Immigration, Frontières, Régularisation." in text
+    assert "Économie, Protectionnisme, Compétitivité." in text
+
+
+def test_split_oversized_splits_at_clause_boundaries():
+    sentence = (
+        "Voici une phrase très longue qui dépasse la limite de caractères "
+        "pour tester la coupure, avec une virgule stratégique, puis continue "
+        "encore et encore jusqu'à dépasser la borne fatale du chunk."
+    )
+    pieces = _split_oversized(sentence, 80)
+    assert len(pieces) > 1
+    assert all(len(p) <= 80 for p in pieces)
+    assert any(p.endswith(",") for p in pieces[:-1])
+    assert sentence.split() == " ".join(pieces).split()
+
+
+def test_split_oversized_hard_cuts_without_boundaries():
+    pieces = _split_oversized("x" * 250, 100)
+    assert [len(p) for p in pieces] == [100, 100, 50]
+    assert "".join(pieces) == "x" * 250
+
+
+def test_split_oversized_passthrough_when_under_cap():
+    assert _split_oversized("Court.", 200) == ["Court."]
+    assert _split_oversized("Long.", 0) == ["Long."]
 
 
 def test_config_section_parses(tmp_path):
@@ -2016,6 +2057,42 @@ def test_item_audio_steps_emit_pause_markers(monkeypatch):
             if step[0] == "audio":
                 assert step[1] == 24000
                 assert step[2].size > 0
+    finally:
+        channel.disconnect()
+
+
+def test_item_audio_steps_split_oversized_without_mid_sentence_pause(monkeypatch):
+    """A single over-budget sentence is split for the TTS token cap, but
+    its pieces play back-to-back — pauses only land on real sentence
+    boundaries."""
+    channel, _, _, tts, _ = _make_channel(monkeypatch, sentence_pause_ms=300)
+    try:
+        # ~240 chars without sentence punctuation → one split_for_speech
+        # chunk over the 200-char default cap → two synthesize calls.
+        item = {
+            "seq": 0,
+            "epoch": channel._speech_epoch,
+            "text": "mot " * 60,
+            "done": threading.Event(),
+            "error": None,
+        }
+        steps = list(channel._item_audio_steps(item))
+        kinds = [step[0] for step in steps]
+        assert len(tts.synthesized) == 2
+        assert all(len(t) <= 200 for t in tts.synthesized)
+        assert "pause" not in kinds
+
+        # Two over-budget sentences → pieces stay grouped per sentence and
+        # exactly one pause lands between them, never inside one.
+        tts.synthesized.clear()
+        item["text"] = (
+            "Première phrase " + "longue " * 30 + ". "
+            "Deuxième phrase " + "aussi longue " * 30 + "."
+        )
+        steps = list(channel._item_audio_steps(item))
+        kinds = [step[0] for step in steps]
+        assert len(tts.synthesized) == 5  # 2 pieces + 3 pieces
+        assert kinds.count("pause") == 1
     finally:
         channel.disconnect()
 

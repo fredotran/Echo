@@ -297,6 +297,20 @@ also opened with `latency="low"` (~9 ms vs ~35 ms reported buffer on
 ALSA/PipeWire, with a fallback for devices that reject the hint), shaving
 the audio-path delay further.
 
+**Markdown tables and over-long sentences no longer break Pocket TTS.** A
+reply containing a `| ... |` comparison table reached the synthesizer as
+one giant unbreakable chunk — table rows carry no sentence punctuation —
+so the upstream text chunker overran its token budget ("generation may
+skip words", "maximum generation length reached without EOS") and the
+reply was cut off mid-table while raw pipes were read aloud.
+`speakable_text` now flattens table rows into speakable lines
+("Issue, Le Pen, Attal." — separators dropped) so each row becomes its
+own sentence-sized chunk, and `_item_audio_steps` additionally caps any
+remaining chunk at ~3.5 chars per configured `tts_chunk_tokens` (200 chars
+at the upstream default), splitting at clause boundaries. Pieces of a
+split sentence play back-to-back: punctuation-aware pauses still only
+fire at real sentence boundaries.
+
 ### Security
 
 **WebSocket API keys no longer appear in request URLs.** Browser clients now
