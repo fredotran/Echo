@@ -1510,15 +1510,17 @@ class VoiceChannel(BaseChannel):
                 except Exception:
                     logger.debug("Barge-in STT check failed", exc_info=True)
                     continue
-                # Every check is logged (not just hits): the transcript is
-                # mostly TTS bleed, so a configured phrase only fires when
-                # Parakeet happens to emit it contiguously — seeing the raw
-                # transcript is the only way to tune the trigger list.
-                logger.debug("Barge-in STT heard: %r", text.strip())
+                text = text.strip()
+                # Non-empty transcripts are logged even without a hit: they
+                # are mostly TTS bleed, and a configured phrase only fires
+                # when Parakeet happens to emit it contiguously — seeing
+                # what it heard is the only way to tune the trigger list.
+                # Empty results carry no signal, so they are not logged.
+                if text:
+                    logger.debug("Barge-in STT heard: %r", text)
                 if self._barge_phrase_match(text):
                     logger.info(
-                        "Barge-in: phrase heard during playback (%r)",
-                        text.strip(),
+                        "Barge-in: phrase heard during playback (%r)", text
                     )
                     self._request_interrupt()
                     return
@@ -1528,8 +1530,7 @@ class VoiceChannel(BaseChannel):
                 # single-word detections and cannot match a phrase.
                 if self._exit_phrase_match(text):
                     logger.info(
-                        "Exit phrase heard during playback (%r)",
-                        text.strip(),
+                        "Exit phrase heard during playback (%r)", text
                     )
                     self._exit_during_playback = True
                     self._request_interrupt()
