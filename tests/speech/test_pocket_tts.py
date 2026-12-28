@@ -216,9 +216,7 @@ def test_generation_knobs_reach_load_model(monkeypatch):
     _fake_package(monkeypatch)
     from openjarvis.speech.pocket_tts import PocketTTSBackend
 
-    backend = PocketTTSBackend(
-        temp=0.5, sampler_decode_steps=4, quantize=True
-    )
+    backend = PocketTTSBackend(temp=0.5, sampler_decode_steps=4, quantize=True)
     backend.synthesize("hello", voice_id="alba")
     assert FakeModel.load_kwargs == [
         {"temp": 0.5, "sampler_decode_steps": 4, "quantize": True}
@@ -249,9 +247,7 @@ def test_eos_threshold_and_noise_clamp_reach_load_model(monkeypatch):
 
     backend = PocketTTSBackend(eos_threshold=-0.5, noise_clamp=3.0)
     backend.synthesize("hello", voice_id="alba")
-    assert FakeModel.load_kwargs == [
-        {"eos_threshold": -0.5, "noise_clamp": 3.0}
-    ]
+    assert FakeModel.load_kwargs == [{"eos_threshold": -0.5, "noise_clamp": 3.0}]
 
 
 def test_frames_after_eos_reaches_generation(monkeypatch):
@@ -265,6 +261,64 @@ def test_frames_after_eos_reaches_generation(monkeypatch):
     model = backend._models["english"]
     assert model.generated[0][3] == {"frames_after_eos": 8}
     assert model.generated[1][3] == {"frames_after_eos": 8}
+
+
+def test_clean_onset_audio_trims_leading_silence():
+    from openjarvis.speech.pocket_tts import _clean_onset_audio
+
+    sr = 24000
+    silence = np.zeros(int(sr * 0.25), dtype=np.float32)
+    tone = 0.2 * np.sin(2 * np.pi * 200 * np.arange(sr // 10) / sr).astype(np.float32)
+    audio = np.concatenate([silence, tone])
+    out = _clean_onset_audio(audio, sr)
+    # ~0.25 s of dead air is trimmed down to the small pre-roll pad.
+    assert len(out) < len(audio) - int(sr * 0.2)
+    assert len(out) > len(tone)
+    assert np.abs(out).max() > 0.05
+
+
+def test_clean_onset_audio_fades_abrupt_onset():
+    from openjarvis.speech.pocket_tts import _clean_onset_audio
+
+    sr = 24000
+    # Audio starting at full level on sample 0 — the "cut first word" case.
+    audio = (0.3 * np.ones(sr, dtype=np.float32)).astype(np.float32)
+    out = _clean_onset_audio(audio, sr)
+    assert len(out) == len(audio)  # nothing trimmed — onset is immediate
+    assert out[0] == pytest.approx(0.0, abs=1e-6)  # fade starts at zero
+    assert out[int(sr * 0.02)] > 0.2  # level restored after the fade
+
+
+def test_clean_onset_audio_passthrough_on_all_silence():
+    from openjarvis.speech.pocket_tts import _clean_onset_audio
+
+    audio = np.zeros(4800, dtype=np.float32)
+    out = _clean_onset_audio(audio, 24000)
+    assert len(out) == len(audio)
+    assert np.array_equal(out, audio)
+
+
+def test_iter_onset_clean_trims_and_preserves_chunks():
+    from openjarvis.speech.pocket_tts import _iter_onset_clean
+
+    sr = 24000
+    silence = np.zeros(4800, dtype=np.float32)  # 200 ms
+    tone = 0.2 * np.ones(2400, dtype=np.float32)
+    chunks = iter([silence, tone])
+    out = list(_iter_onset_clean(chunks, sr))
+    audio = np.concatenate(out)
+    assert len(audio) < len(silence) + len(tone) - int(sr * 0.15)
+    assert audio[0] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_iter_onset_clean_all_silence_keeps_chunking():
+    from openjarvis.speech.pocket_tts import _iter_onset_clean
+
+    chunks = [np.zeros(800, dtype=np.float32) for _ in range(3)]
+    out = list(_iter_onset_clean(iter(chunks), 24000))
+    assert len(out) == 3  # under the search limit — chunks pass through
+    for o, c in zip(out, chunks):
+        assert np.array_equal(o, c)
 
 
 def test_frames_after_eos_defaults_to_auto(monkeypatch):

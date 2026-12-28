@@ -161,6 +161,15 @@ installed by the `voice` extra (`uv.lock` shed ~645 locked lines), so
 Pocket TTS is the practical local default; `kokoro` stays an optional
 backend via `pip install kokoro`.
 
+**Pocket TTS onset cleaning.** Generations opened with a variable head —
+~200 ms of digital silence before the first phoneme, or an abrupt
+full-level onset at higher sampling temperatures that made the first word
+sound clipped. Synthesis now trims bounded leading dead air (20 ms
+pre-roll kept, 0.4 s search cap), fades the head in over ~8 ms, and does so
+per generation — so every `split_for_speech` chunk boundary benefits, not
+just reply starts. Time-to-first-phoneme drops by roughly the trimmed
+silence.
+
 **Hydro's voice pipeline is now producer/consumer.** One thread synthesizes
 reply sentences ahead into a step queue while a single playback worker drains
 them over one persistent audio stream, so lookahead hides TTS generation
