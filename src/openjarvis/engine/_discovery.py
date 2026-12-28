@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Tuple
 from openjarvis.core.config import JarvisConfig
 from openjarvis.core.registry import EngineRegistry
 from openjarvis.engine._base import InferenceEngine
+from openjarvis.engine._openai_compat import _OpenAICompatibleEngine
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,15 @@ def _make_engine(key: str, config: JarvisConfig) -> InferenceEngine:
     if host_attr is not None:
         host = getattr(config.engine, host_attr, None)
         if host:
-            return cls(host=host)
+            kwargs: Dict[str, Any] = {}
+            # OpenAI-compatible engines accept a Bearer api_key; the env var
+            # (``<ENGINE>_API_KEY``) remains the fallback inside the engine.
+            if issubclass(cls, _OpenAICompatibleEngine):
+                engine_cfg = getattr(config.engine, key, None)
+                api_key = getattr(engine_cfg, "api_key", "")
+                if api_key:
+                    kwargs["api_key"] = api_key
+            return cls(host=host, **kwargs)
     return cls()
 
 

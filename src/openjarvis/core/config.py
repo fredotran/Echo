@@ -376,6 +376,9 @@ class VLLMEngineConfig:
     """Per-engine config for vLLM."""
 
     host: str = "http://localhost:8000"
+    # Bearer token for endpoints started with e.g. ``vllm serve --api-key``.
+    # Falls back to the ``<ENGINE>_API_KEY`` env var when empty.
+    api_key: str = ""
 
 
 @dataclass(slots=True)
@@ -383,6 +386,7 @@ class SGLangEngineConfig:
     """Per-engine config for SGLang."""
 
     host: str = "http://localhost:30000"
+    api_key: str = ""
 
 
 @dataclass(slots=True)
@@ -391,6 +395,7 @@ class LlamaCppEngineConfig:
 
     host: str = "http://localhost:8080"
     binary_path: str = ""
+    api_key: str = ""
 
 
 @dataclass(slots=True)
@@ -398,6 +403,7 @@ class MLXEngineConfig:
     """Per-engine config for MLX."""
 
     host: str = "http://localhost:8080"
+    api_key: str = ""
 
 
 @dataclass(slots=True)
@@ -405,6 +411,7 @@ class LMStudioEngineConfig:
     """Per-engine config for LM Studio."""
 
     host: str = "http://localhost:1234"
+    api_key: str = ""
 
 
 @dataclass(slots=True)
@@ -412,6 +419,7 @@ class ExoEngineConfig:
     """Per-engine config for Exo."""
 
     host: str = "http://localhost:52415"
+    api_key: str = ""
 
 
 @dataclass(slots=True)
@@ -420,6 +428,7 @@ class NexaEngineConfig:
 
     host: str = "http://localhost:18181"
     device: str = ""
+    api_key: str = ""
 
 
 @dataclass(slots=True)
@@ -427,6 +436,7 @@ class UzuEngineConfig:
     """Per-engine config for Uzu."""
 
     host: str = "http://localhost:8000"
+    api_key: str = ""
 
 
 @dataclass(slots=True)
@@ -434,6 +444,7 @@ class AppleFmEngineConfig:
     """Per-engine config for Apple Foundation Models."""
 
     host: str = "http://localhost:8079"
+    api_key: str = ""
 
 
 @dataclass(slots=True)
@@ -471,6 +482,7 @@ class LemonadeEngineConfig:
     """Per-engine config for Lemonade."""
 
     host: str = "http://localhost:13305"
+    api_key: str = ""
 
 
 @dataclass

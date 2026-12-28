@@ -65,6 +65,38 @@ def test_ollama_discovery_normalizes_env_and_explicit_hosts(monkeypatch):
         from_env.close()
 
 
+def test_openai_compat_engine_receives_config_api_key(monkeypatch):
+    """``api_key`` under ``[engine.<key>]`` becomes the engine's Bearer token."""
+    from openjarvis.engine.openai_compat_engines import LlamaCppEngine
+
+    EngineRegistry.register_value("llamacpp", LlamaCppEngine)
+    monkeypatch.delenv("LLAMACPP_API_KEY", raising=False)
+    config = JarvisConfig()
+    config.engine.llamacpp.host = "http://localhost:18080"
+    config.engine.llamacpp.api_key = "sk-config"
+    engine = _make_engine("llamacpp", config)
+    try:
+        assert engine._api_key == "sk-config"
+        assert engine._headers["Authorization"] == "Bearer sk-config"
+    finally:
+        engine.close()
+
+
+def test_openai_compat_engine_falls_back_to_env_api_key(monkeypatch):
+    """An empty config ``api_key`` leaves the ``<ENGINE>_API_KEY`` env path."""
+    from openjarvis.engine.openai_compat_engines import LlamaCppEngine
+
+    EngineRegistry.register_value("llamacpp", LlamaCppEngine)
+    monkeypatch.setenv("LLAMACPP_API_KEY", "sk-env")
+    config = JarvisConfig()
+    config.engine.llamacpp.host = "http://localhost:18080"
+    engine = _make_engine("llamacpp", config)
+    try:
+        assert engine._api_key == "sk-env"
+    finally:
+        engine.close()
+
+
 class TestDiscoverEngines:
     def test_only_healthy_returned(self) -> None:
         _reg("healthy", "healthy")
