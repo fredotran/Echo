@@ -1,69 +1,114 @@
 # Projet Echo — Hydro Voice Assistant
 
 OpenJarvis plus a fully local, hands-free voice assistant. Say **"Hydro"**
-once and Hydro greets you, then stays in conversation — say **"hydro
-out"** when you're done and it says a farewell and exits.
-Because voice turns run through the tool-calling orchestrator agent, Hydro
-can also *act*: read files and git state, search the web, query the
-knowledge base, remember things — and delegate whole tasks to managed
-agents, including bypass-mode Devin CLI coding sessions.
+once and it greets you, then stays in conversation — say **"hydro out"**
+when you're done and it says farewell and exits. Voice turns run through
+the tool-calling orchestrator, so Hydro can also *act*: read files and git
+state, search the web, query the knowledge base, remember things — and
+delegate whole tasks to managed agents, including bypass-mode Devin CLI
+coding sessions.
 
-- **Wake word** — `Hydro`, detected locally with livekit-wakeword (ONNX).
-  The first detection of a session is answered with a random greeting
-  (`startup_greeting`); with `always_listening` the name is only needed
-  once: after the first detection, any sustained speech opens a turn.
-  Barge-in trigger phrases (`barge_in_phrase = ["ok stop", "wait a minute"]`)
-  cut a reply short, answered by a short spoken acknowledgement.
-- **Exit command** — `exit_phrase = "hydro out"` ends the session: a random
-  farewell is spoken (`exit_reply` overrides) and `jarvis hydro` shuts down.
-- **Ears** — sherpa-onnx Parakeet TDT transcription on CPU (Faster-Whisper
-  remains an alternative backend).
-- **Voice** — Kyutai Pocket TTS on CPU with per-sentence streaming playback
-  and a lookahead pipeline: the next sentence is already being synthesized
-  while the current one plays, so phrase boundaries no longer stall.
-- **Hands** — whitelisted tools: file/git reads, web search, memory,
-  knowledge, PDF, speech — plus two voice-confirmed delegation gates:
-  `managed_agent` dispatches work to persistent agents (**Sherlock**
-  research, **Wolf** monitor, **Coder** Devin-task preparer, **DevinWatch**
-  session monitor, **Morning** daily briefing) and `devin_launch` starts a
-  prepared coding session. Both ask aloud before acting, and background
-  agent ticks cannot use them.
-- **Devin CLI delegation** — ask Hydro for a code change and **Coder**
-  explores the repo and prepares a task through `devin_task`
-  (`prepare`/`status`/`list` only — no shell, no way to launch anything).
-  You confirm aloud, `devin_launch` starts the bypass-permission Devin CLI
-  session, and **DevinWatch** polls the task state and reports back.
-  Sessions run inside `systemd-run --user` scopes capped in CPU, memory,
-  swap, IO and process count (at most two concurrent); task state lives in
-  `~/.openjarvis/devin-tasks` — outside the paths agents may write — and
-  the brief's SHA-256 is verified before launch. A capability policy
-  (RBAC) confines every agent to exactly its own tools, and a second
-  `jarvis hydro` exits cleanly instead of doubling the audio.
-- **Code-aware** — every prompt carries the working directory, a compact
-  project snapshot (top-level layout plus a README excerpt, virtualenvs and
-  build output filtered out) and the local time, so Hydro knows what it is
-  looking at before spending tool calls. Code-looking requests escalate to
-  the configured `model_code` model with a larger token budget
-  (`code_max_tokens`), so `file_write` payloads are not truncated.
-- **Writes with a destination** — ask Hydro to create a file and, when you do
-  not name a folder, it asks which one — as numbered choices you can answer
-  with a single word ("two", "the tools folder"). With
-  `security.require_write_dir = true`, bare filenames are refused outright so
-  nothing lands silently in the launch directory; `~` and absolute paths work
-  when you name a folder outside the project.
-- **Brain** — local Ollama models only; no cloud calls, with ordered
-  `fallback_models` chains and idle preloading so the first reply does not
-  pay model-load time.
+- [Quick start](#quick-start)
+- [What you can say](#what-you-can-say)
+- [How it works](#how-it-works)
+- [Delegating code work to Devin CLI](#delegating-code-work-to-devin-cli)
+- [Security posture](#security-posture)
+- [Configuration](#configuration)
+
+## Quick start
 
 ```bash
 jarvis hydro            # start the assistant — say "hydro out" or Ctrl+C to stop
-jarvis hydro --check    # verify mic / wake word / STT / TTS health
+jarvis hydro --check    # verify mic / wake word / STT / TTS health first
 ```
 
-Say **"Hydro, write a Python function that sorts a list of dictionaries"** and
-Hydro will ask where to put it — answer *"the tools folder"* or *"two"* and
-the file lands in `src/openjarvis/tools/`. Ask **"what does this project do?"**
-and it answers from the layout and README already in its context.
+The first wake-word detection of a session is answered with a random
+greeting. With `always_listening` you only need the name once — after
+that, any sustained speech opens a turn.
+
+## What you can say
+
+| You say | What happens |
+|---|---|
+| *"Hydro"* | Random greeting, then conversation stays open |
+| *"what does this project do?"* | Answers from the repo layout and README already in its context — no tool calls needed |
+| *"write a Python function that sorts a list of dictionaries"* | Asks where to put it — answer *"the tools folder"* or *"two"* and the file lands in `src/openjarvis/tools/` |
+| *"ask Coder to fix the date parsing bug in Echo"* | Coder explores the repo, prepares a Devin task and reports its id |
+| *"launch it"* → *"yes"* | `devin_launch` names the repo and task aloud; your *yes* starts the session |
+| *"ok stop"* / *"wait a minute"* | Barge-in cuts the current reply short, acknowledged with a quick *"yes, sir?"* |
+| *"hydro out"* | Random farewell, microphone muted, clean shutdown |
+
+## How it works
+
+| Stage | Implementation |
+|---|---|
+| **Wake word** | `Hydro`, detected locally with livekit-wakeword (ONNX) |
+| **Ears** | sherpa-onnx Parakeet TDT transcription on CPU (Faster-Whisper as alternative) |
+| **Brain** | Local models only, no cloud calls — ordered `fallback_models` chains and idle preloading so the first reply doesn't pay model-load time. Code-looking requests escalate to `model_code` with a larger token budget |
+| **Voice** | Kyutai Pocket TTS on CPU, per-sentence streaming with lookahead — the next sentence is synthesized while the current one plays |
+| **Hands** | Whitelisted tools (file/git reads, web search, memory, knowledge, PDF, speech) plus voice-confirmed delegation gates — see below |
+
+Two context behaviors worth knowing:
+
+- **Code-aware** — every prompt carries the working directory, a compact
+  project snapshot and the local time, so Hydro knows what it's looking at
+  before spending tool calls.
+- **Writes with a destination** — when you don't name a folder, Hydro asks
+  which one as numbered choices. With `security.require_write_dir = true`,
+  bare filenames are refused outright so nothing lands silently in the
+  launch directory.
+
+## Delegating code work to Devin CLI
+
+```
+you ── "hydro, ask coder to fix the login bug in Echo"
+  │
+  ▼
+Hydro ── delegates to Coder (managed_agent — voice-confirmed)
+  │
+  ▼
+Coder ── explores the repo, writes the brief, runs devin_task prepare
+  │        (no shell access — it can only prepare, never launch)
+  ▼
+you ── "launch it" ── devin_launch repeats repo + task aloud ── "yes"
+  │
+  ▼
+devin -p ── runs in a systemd scope capped in CPU/RAM/processes (max 2)
+  │
+  ▼
+DevinWatch ── polls the task state and reports the outcome
+```
+
+The managed agents behind the pipeline:
+
+| Agent | Job |
+|---|---|
+| **Coder** | Explores repos and prepares Devin task briefs through `devin_task` (`prepare`/`status`/`list` — no shell, no way to launch) |
+| **DevinWatch** | Polls task state and reports finished, failed or stalled sessions |
+| **Sherlock** | Research over the indexed knowledge base |
+| **Wolf** | Web monitoring and data collection |
+| **Morning** | Spoken daily briefing |
+
+## Security posture
+
+- **Confirmation gates** — `managed_agent` and `devin_launch` ask aloud
+  before acting; background agent ticks fail closed and can never trigger
+  them.
+- **No shell for agents** — Coder and DevinWatch do their whole job
+  through purpose-built tools, so a prompt-injected tick can't run
+  arbitrary commands or self-launch sessions.
+- **RBAC** — a deny-by-default capability policy confines every agent to
+  exactly its own tools.
+- **Bounded sessions** — each Devin session runs in a `systemd-run --user`
+  scope capped in CPU, memory, swap, IO weight and process count, at most
+  two concurrent.
+- **Protected control plane** — task state lives in
+  `~/.openjarvis/devin-tasks`, outside the paths agents may write, and the
+  brief's SHA-256 is verified again at launch.
+- **Single instance** — a second `jarvis hydro` exits cleanly instead of
+  doubling the audio.
+
+## Configuration
 
 Persona and voice tuning live in `~/.openjarvis/` (`config.toml`,
 `personas/hydro/SOUL.md`, `wake_words/hydro.onnx`). Full details:
