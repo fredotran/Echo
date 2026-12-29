@@ -514,6 +514,19 @@ def test_strip_wake_word_variants(monkeypatch):
     assert strip("hydroponie est un mot") == "hydroponie est un mot"
 
 
+def test_strip_wake_word_wake_up_variants(monkeypatch):
+    channel, _, _, _, _ = _make_channel(monkeypatch)
+    strip = channel._strip_wake_word
+    assert strip("wake up hydro, what time is it?") == "what time is it?"
+    assert strip("Wake Up Hydro what time is it") == "what time is it"
+    assert strip("wake-up hydro, lights on") == "lights on"
+    assert strip("up hydro what time is it") == "what time is it"
+    assert strip("wake hydro what time is it") == "what time is it"
+    assert strip("wake up hydro") == ""
+    assert strip("wake up the computer") == "wake up the computer"
+    assert strip("what time is it") == "what time is it"
+
+
 def test_speakable_text_strips_markup():
     assert speakable_text("**Bonjour** `monde`") == "Bonjour monde"
     assert speakable_text("Vois [ce lien](https://x.y) ici") == "Vois ce lien ici"

@@ -1875,9 +1875,15 @@ class VoiceChannel(BaseChannel):
         return (result.text or "").strip()
 
     def _strip_wake_word(self, text: str) -> str:
-        """Remove a leading wake word left over from the preroll audio."""
+        """Remove a leading wake word left over from the preroll audio.
+
+        With a multi-word wake phrase ("wake up hydro") the 0.5 s preroll only
+        captures its tail, so the transcript can start with the full phrase or
+        any trailing fragment of it ("up hydro", "hydro") — strip all of them.
+        """
         name = re.escape(self._voice_cfg.assistant_name.lower())
-        pattern = rf"^\s*(?:hey\s+|dis\s+|ok\s+)?{name}\b\s*[,.!?]?\s*"
+        prefix = r"(?:wake[\s-]*up|wake|up|hey|dis|ok)[\s,]+"
+        pattern = rf"^\s*(?:{prefix})?{name}\b\s*[,.!?]?\s*"
         return re.sub(pattern, "", text, flags=re.IGNORECASE).strip()
 
     # -- speech pipeline (producer threads feed a playback worker) ----------------
