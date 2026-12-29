@@ -257,6 +257,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "code_interpreter_docker": [Capability.CODE_EXECUTE],
     "db_query": [Capability.CODE_EXECUTE],
     "devin_launch": [Capability.SYSTEM_ADMIN],
+    "devin_task": [Capability.FILE_WRITE],
     "digest_collect": [Capability.MEMORY_READ, Capability.NETWORK_FETCH],
     "docker_shell_exec": [Capability.CODE_EXECUTE],
     "execute_pending_actions": [
@@ -264,6 +265,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
         Capability.CHANNEL_SEND,
         Capability.NETWORK_FETCH,
     ],
+    "file_list": [Capability.FILE_READ],
     "file_read": [Capability.FILE_READ],
     "file_write": [Capability.FILE_WRITE],
     "get_pending_actions": [Capability.MEMORY_READ],

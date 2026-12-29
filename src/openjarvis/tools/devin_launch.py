@@ -28,7 +28,10 @@ _DEVIN_TASK = os.environ.get(
     str(Path.home() / ".local" / "bin" / "devin-task"),
 )
 _TASKS_ROOT = Path(
-    os.environ.get("DEVIN_TASKS_ROOT", str(Path.home() / "Code" / ".devin-tasks"))
+    os.environ.get(
+        "DEVIN_TASKS_ROOT",
+        str(Path.home() / ".openjarvis" / "devin-tasks"),
+    )
 )
 _ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _START_TIMEOUT = 20.0
@@ -104,11 +107,13 @@ class DevinLaunchTool(BaseTool):
         d = _task_dir(task_id)
         meta = _read_meta(d) if d else {}
         repo = meta.get("repo") or "unknown repo"
+        bsha = str(meta.get("brief_sha256") or "")[:12] or "unversioned"
         logger.debug("devin_launch: asking confirmation for task %r", task_id)
         return (
             f"Launch a Devin CLI session in BYPASS permission mode on "
-            f"'{repo}' for task '{task_id}'? Devin will run with full "
-            f"autonomy — no further confirmations inside the session."
+            f"'{repo}' for task '{task_id}' (brief {bsha})? Devin will run "
+            f"with full autonomy — no further confirmations inside the "
+            f"session."
         )
 
     def execute(self, **params: Any) -> ToolResult:

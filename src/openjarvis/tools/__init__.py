@@ -52,6 +52,8 @@ _BUILTIN_TOOL_MODULES = (
     "proactive_tools",
     "managed_agent",
     "devin_launch",
+    "devin_task",
+    "file_list",
 )
 
 for _name in _BUILTIN_TOOL_MODULES:
