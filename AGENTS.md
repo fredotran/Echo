@@ -44,3 +44,12 @@ Before **every** push to `origin`, run this checklist:
 Say so immediately and plainly. Do not quietly rewrite history or force
 — the user decides between history rewrite, credential rotation, or
 making the repository private.
+
+## Local voice testing
+
+`jarvis hydro` captures the microphone and runs until stopped. When you
+launch it for local testing, stop it when you are done (Ctrl+C, the
+`hydro out` exit phrase, or `pkill -f "jarvis.*hydro"`). On machines where
+the `hydro` systemd user service exists, prefer
+`systemctl --user start|stop|status hydro` over bare launches — it handles
+the process lifecycle and the single-instance lock for you.
