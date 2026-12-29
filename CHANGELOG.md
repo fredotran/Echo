@@ -235,6 +235,13 @@ failing closed.
 (e.g. `[engine.vllm]`) now accept `api_key`, so keyed local servers work
 without exporting environment variables.
 
+**Hydro can hard-mute the microphone on shutdown.** A new
+`channel.voice.mute_mic_on_exit` option makes `jarvis hydro` toggle the OS
+default audio source through `wpctl` (`@DEFAULT_AUDIO_SOURCE@`): muted before
+the capture stream drains on exit phrase or Ctrl+C, and unmuted again on the
+next successful connect since Hydro cannot hear through a muted source.
+Best-effort — a missing wpctl or failing call is logged, never fatal.
+
 ### Fixed
 
 **Apple Silicon energy was never measured, only modelled.**

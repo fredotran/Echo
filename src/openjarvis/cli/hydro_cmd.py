@@ -7,6 +7,9 @@ synthesis) runs on the local machine.
 
 from __future__ import annotations
 
+import logging
+import shutil
+import subprocess
 import time
 
 import click
@@ -14,6 +17,27 @@ from rich.console import Console
 
 from openjarvis.cli._banner import print_banner
 from openjarvis.core.config import load_config
+
+logger = logging.getLogger(__name__)
+
+
+def _set_default_source_mute(muted: bool) -> None:
+    """Mute or unmute the OS default audio source via ``wpctl``.
+
+    Best-effort: a missing wpctl or a failing call is only logged — the
+    voice channel itself does not depend on the source's mute state.
+    """
+    if shutil.which("wpctl") is None:
+        return
+    try:
+        subprocess.run(
+            ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if muted else "0"],
+            check=False,
+            capture_output=True,
+            timeout=5,
+        )
+    except Exception:
+        logger.debug("wpctl source mute toggle failed", exc_info=True)
 
 
 def _check_dependencies(console: Console) -> bool:
@@ -160,6 +184,12 @@ def hydro(agent_name: str | None, check: bool) -> None:
         system.close()
         raise SystemExit(1)
 
+    # Paired with the shutdown mute below: Hydro cannot hear through a
+    # muted source, so each successful start restores the mic first.
+    mute_on_exit = bool(getattr(voice_cfg, "mute_mic_on_exit", False))
+    if mute_on_exit:
+        _set_default_source_mute(False)
+
     console.print(
         f"[bold green]Hydro is listening.[/bold green] "
         f"Say [bold]{voice_cfg.assistant_name}[/bold] followed by your request. "
@@ -174,6 +204,10 @@ def hydro(agent_name: str | None, check: bool) -> None:
     except KeyboardInterrupt:
         console.print("\n[dim]Stopping…[/dim]")
     finally:
+        if mute_on_exit:
+            # Mute before disconnect: the capture stream stays live while
+            # threads drain, and the mic should already be dead by then.
+            _set_default_source_mute(True)
         channel.disconnect()
         system.close()
 

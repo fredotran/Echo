@@ -1530,6 +1530,13 @@ class VoiceChannelConfig:
     # farewells at random; a string speaks that exact phrase; a TOML array
     # picks randomly from your own list; an empty array exits silently.
     exit_reply: str | list[str] = ""
+    # Hard-mute the OS default audio source (wpctl/@DEFAULT_AUDIO_SOURCE@)
+    # when `jarvis hydro` shuts down — exit phrase or Ctrl+C — so the
+    # microphone is truly off, not just released by the process. The source
+    # is unmuted again on the next successful connect, since Hydro cannot
+    # hear through a muted mic. Requires PipeWire/WirePlumber (wpctl);
+    # failures are logged and ignored. Only read by the hydro CLI.
+    mute_mic_on_exit: bool = False
     # Preload the chat LLM into memory while Hydro idles, and refresh it so
     # Ollama's idle eviction (5 min by default) never cold-starts a voice turn.
     # The model is read from [intelligence] at startup — changing model_chat
