@@ -37,6 +37,18 @@ bypass-mode sessions while background ticks fail closed. It refuses task ids
 that are unknown, malformed, or no longer in `prepared` state, and speaks a
 custom confirmation prompt naming the target repo.
 
+**Proactive voice announcements.** `jarvis hydro` now serves a localhost-only
+HTTP endpoint (`announce_port`, default 8377) that speaks POSTed text
+verbatim through TTS — no LLM round-trip: scripts, timers and task watchers
+can make the assistant announce events as they happen instead of polling an
+agent on an interval. Playback is serialized with the voice loop and
+barge-in applies as usual; `GET /health` reports channel state, and an
+optional `announce_token` requires a bearer token on multi-user machines.
+The `devin-task` wrapper uses it for event-driven completion notices: its
+runner POSTs the outcome the moment a Devin session exits, and the new
+`devin-task watch` loop announces what the runner missed (crashed sessions,
+tasks finished while Hydro was down) with file-stats polling only.
+
 **Hydro speaks replies sentence by sentence as they stream.** Voice turns no
 longer wait for the full generation before the first TTS chunk: the engine
 streams tokens through a sync `stream_full` bridge, completed sentences are

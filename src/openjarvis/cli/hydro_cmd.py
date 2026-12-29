@@ -277,6 +277,26 @@ def hydro(agent_name: str | None, check: bool) -> None:
         system.close()
         raise SystemExit(1)
 
+    # Localhost announce endpoint: external watchers POST text and Hydro
+    # speaks it verbatim (no LLM). Never fatal — a busy port must not
+    # keep the voice assistant down.
+    announcer = None
+    announce_port = int(getattr(voice_cfg, "announce_port", 0) or 0)
+    if announce_port > 0:
+        from openjarvis.channels.voice_announce import VoiceAnnouncer
+
+        announcer = VoiceAnnouncer(
+            channel,
+            port=announce_port,
+            token=str(getattr(voice_cfg, "announce_token", "") or ""),
+        )
+        if not announcer.start():
+            announcer = None
+            console.print(
+                f"[yellow]Announce endpoint unavailable on port {announce_port} "
+                "— continuing without it.[/yellow]"
+            )
+
     # Paired with the shutdown mute below: Hydro cannot hear through a
     # muted source, so each successful start restores the mic first.
     mute_on_exit = bool(getattr(voice_cfg, "mute_mic_on_exit", False))
@@ -298,6 +318,8 @@ def hydro(agent_name: str | None, check: bool) -> None:
         console.print("\n[dim]Stopping…[/dim]")
     finally:
         try:
+            if announcer is not None:
+                announcer.stop()
             if mute_on_exit:
                 # Mute before disconnect: the capture stream stays live while
                 # threads drain, and the mic should already be dead by then.

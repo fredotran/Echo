@@ -1543,6 +1543,16 @@ class VoiceChannelConfig:
     # or default_model needs nothing more than a restart.
     llm_warm: bool = True
     llm_keep_alive: str = "30m"  # negative (e.g. "-1") = never unload, no refresh
+    # Localhost HTTP endpoint (inside `jarvis hydro`) that speaks POSTed
+    # text verbatim through TTS — no LLM round-trip. Task watchers, timers
+    # and scripts use it for proactive, event-driven announcements:
+    #   curl -X POST http://127.0.0.1:8377/announce -d 'Build finished, Sir.'
+    # 0 disables the endpoint.
+    announce_port: int = 8377
+    # Optional bearer token required on the announce endpoint. Empty accepts
+    # anything — the endpoint only binds 127.0.0.1, so any local process can
+    # make the assistant speak. Set a token on multi-user machines.
+    announce_token: str = ""
 
 
 @dataclass

@@ -135,6 +135,11 @@ post_playback_gate_seconds = 0.4  # mic muted this long after speech ends —
                             # raise on loud speakers, lower for headphones
 llm_warm = true             # preload the chat LLM while idle, keep it resident
 llm_keep_alive = "30m"      # Ollama unload delay; "-1" = never unload
+announce_port = 8377        # localhost HTTP endpoint that speaks POSTed text
+                            # verbatim (no LLM) — scripts/watchers use it for
+                            # proactive announcements; 0 disables
+announce_token = ""         # optional bearer token for the announce endpoint;
+                            # empty = any local process may use it
 
 [speech]
 backend = "sherpa-onnx"     # or "faster-whisper"
@@ -382,6 +387,34 @@ logs (tool dispatch, `devin_launch` gate decisions, managed-agent tick
 boundaries) land in `~/.openjarvis/cli.log`. `devin-task chain` prints a
 one-shot view of task states plus Coder/DevinWatch status and their latest
 messages including the tool calls each tick ran.
+
+### Proactive announcements
+
+`jarvis hydro` also serves a tiny localhost HTTP endpoint that speaks
+POSTed text verbatim through TTS — no LLM round-trip, no wake word:
+
+```bash
+curl -X POST http://127.0.0.1:8377/announce -d 'Build finished, Sir.'
+# or JSON: curl -X POST ... -H 'Content-Type: application/json' -d '{"text": "..."}'
+```
+
+Timers, cron jobs, `systemd.path` units and task watchers can therefore
+make the assistant speak **event-driven** — e.g. *"Devin task add version
+flag is finished, Sir."* the moment a session ends — instead of polling an
+agent on an interval. Playback is serialized with the voice loop: an
+announcement never truncates a reply mid-sentence, and you can barge in on
+it like any speech. `GET /health` reports whether the voice channel is
+connected. The endpoint binds `127.0.0.1` only; on a multi-user machine,
+set `announce_token` and pass `-H "Authorization: Bearer <token>"`. Set
+`announce_port = 0` to disable it entirely.
+
+The `devin-task` wrapper uses it out of the box: its runner POSTs the
+outcome the instant the Devin process exits (`DEVIN_ANNOUNCE_URL`,
+default `http://127.0.0.1:8377/announce`, empty disables), and
+`devin-task watch` is a cheap foreground loop — file stats only, no LLM —
+that announces what the runner missed: crashed sessions, or tasks that
+finished while Hydro was down. Run it as a `systemd --user` service for
+hands-free completion notices.
 
 ## Security
 
