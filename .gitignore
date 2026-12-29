@@ -131,3 +131,8 @@ learning.db
 minion_logs/
 *.oj-debug.json
 oj-debug.*.json
+
+# Devin task working dirs — real task state lives in ~/.openjarvis/devin-tasks
+# (outside allowed_dirs on purpose); any .devin-tasks/ inside a repo is a
+# leftover artifact, never source.
+.devin-tasks/
