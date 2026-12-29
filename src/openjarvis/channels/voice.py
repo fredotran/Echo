@@ -621,6 +621,19 @@ class VoiceChannel(BaseChannel):
         self._barge_stop = threading.Event()
         self._barge_started_at = 0.0
 
+        # Echo-suppression memory: the text currently hitting the speakers
+        # plus normalized text of recently finished items with their
+        # playback-end timestamps. The assistant knows exactly what it is
+        # saying — a trigger phrase (or a whole utterance) transcribed back
+        # off the speakers is refused when it appears here, so reading
+        # "say hydro out to exit" aloud no longer shuts the channel down.
+        # Written by the playback worker (_play_item — serialized, so one
+        # "now playing" slot suffices), read by the barge listener and the
+        # turn path.
+        self._spoken_lock = threading.Lock()
+        self._spoken_now: Optional[str] = None
+        self._spoken_recent: deque = deque(maxlen=64)
+
         self._input_gate_until = 0.0
         frame_seconds = 0.08  # 1280 samples at 16 kHz
         self._frame_seconds = frame_seconds
@@ -1240,12 +1253,25 @@ class VoiceChannel(BaseChannel):
             logger.error("Transcription failed: %s", exc)
             self._enter_idle()
             return
+        # A phantom turn opened by the echo tail of the assistant's own
+        # reply carries no user intent: dropping it here keeps Hydro from
+        # answering (or shutting down on) its own voice — same outcome as
+        # silence in the room.
+        if self._is_echo_utterance(text):
+            logger.info("Echo of own speech ignored (%r)", text)
+            self._enter_idle()
+            return
         # The exit phrase is matched on the raw transcript — before the
         # wake word is stripped — so "hydro out" still fires when the
-        # assistant's name is part of the trigger.
-        if self._exit_phrase_match(text):
+        # assistant's name is part of the trigger. It must not fire when
+        # the phrase is only the speaker bleed of the assistant reading
+        # those very words aloud.
+        exiting = self._exit_phrase_matched(text)
+        if exiting and not self._echo_suppressed(exiting):
             self._handle_exit_command()
             return
+        if exiting:
+            logger.info("Exit phrase echo suppressed (%r)", text)
         if self._voice_cfg.strip_wake_word:
             text = self._strip_wake_word(text)
         if not text:
@@ -1518,23 +1544,39 @@ class VoiceChannel(BaseChannel):
                 # Empty results carry no signal, so they are not logged.
                 if text:
                     logger.debug("Barge-in STT heard: %r", text)
-                if self._barge_phrase_match(text):
-                    logger.info(
-                        "Barge-in: phrase heard during playback (%r)", text
-                    )
-                    self._request_interrupt()
-                    return
+                barged = self._barge_phrase_matched(text)
+                if barged:
+                    # TTS bleed transcribes back into exact phrases when
+                    # the reply itself mentions them — only fire when the
+                    # phrase is not part of what is being spoken right now.
+                    if self._echo_suppressed(barged):
+                        logger.info(
+                            "Barge-in: echo trigger suppressed (%r)", text
+                        )
+                    else:
+                        logger.info(
+                            "Barge-in: phrase heard during playback (%r)", text
+                        )
+                        self._request_interrupt()
+                        return
                 # The exit command works mid-reply too: cut playback and
                 # let the reply's finally route to shutdown. Only the STT
                 # phrase mode can hear it — the wake-word listener scores
                 # single-word detections and cannot match a phrase.
-                if self._exit_phrase_match(text):
-                    logger.info(
-                        "Exit phrase heard during playback (%r)", text
-                    )
-                    self._exit_during_playback = True
-                    self._request_interrupt()
-                    return
+                exiting = self._exit_phrase_matched(text)
+                if exiting:
+                    if self._echo_suppressed(exiting):
+                        logger.info(
+                            "Exit phrase echo suppressed during playback (%r)",
+                            text,
+                        )
+                    else:
+                        logger.info(
+                            "Exit phrase heard during playback (%r)", text
+                        )
+                        self._exit_during_playback = True
+                        self._request_interrupt()
+                        return
         except Exception:
             logger.debug("Barge-in listener stopped", exc_info=True)
 
@@ -1544,8 +1586,8 @@ class VoiceChannel(BaseChannel):
         value = re.sub(r"\s+", " ", value)
         return re.sub(r"\bokay\b", "ok", value)
 
-    def _phrases_match(self, text: str, phrases: List[str]) -> bool:
-        """True when ``text`` contains any phrase as whole words.
+    def _phrases_matched(self, text: str, phrases: List[str]) -> Optional[str]:
+        """The first configured phrase ``text`` contains as whole words.
 
         Normalization lowercases, strips punctuation and maps the common
         Whisper spelling "okay" onto "ok", so "OK, stop." and "okay stop"
@@ -1554,13 +1596,110 @@ class VoiceChannel(BaseChannel):
         fire "ok stop", "attend" cannot fire "attends").
         """
         if not text or not phrases:
-            return False
+            return None
         haystack = f" {self._match_normalize(text)} "
         for phrase in phrases:
             needle = self._match_normalize(phrase).strip()
             if needle and f" {needle} " in haystack:
-                return True
-        return False
+                return phrase
+        return None
+
+    def _phrases_match(self, text: str, phrases: List[str]) -> bool:
+        """True when ``text`` contains any phrase as whole words."""
+        return self._phrases_matched(text, phrases) is not None
+
+    # -- self-echo suppression ---------------------------------------------------
+
+    def _record_spoken_start(self, text: str) -> None:
+        """Mark *text* as hitting the speakers right now.
+
+        The echo matters from the item's first syllable — recording only
+        at playback end would leave the memory empty exactly while the
+        barge-in listener transcribes the bleed. Aborted items still land
+        in the recency window when playback stops: a slight
+        over-approximation that can only suppress a trigger the assistant
+        nearly said, never the reverse.
+        """
+        normalized = self._match_normalize(text).strip()
+        with self._spoken_lock:
+            self._spoken_now = normalized or None
+
+    def _record_spoken_end(self, text: str) -> None:
+        """Move the playing text into the recency window, anchored at end."""
+        normalized = self._match_normalize(text).strip()
+        with self._spoken_lock:
+            if normalized:
+                self._spoken_recent.append((normalized, time.time()))
+            self._spoken_now = None
+
+    def _echo_memory_seconds(self) -> float:
+        value = getattr(self._voice_cfg, "echo_memory_seconds", 6.0)
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 6.0
+
+    def _live_spoken(self) -> List[str]:
+        """Normalized spoken items still inside the echo memory window."""
+        now = time.time()
+        window = self._echo_memory_seconds()
+        with self._spoken_lock:
+            while self._spoken_recent and (
+                now - self._spoken_recent[0][1] > window
+            ):
+                self._spoken_recent.popleft()
+            live = [spoken for spoken, _ in self._spoken_recent]
+            if self._spoken_now:
+                live.insert(0, self._spoken_now)
+            return live
+
+    def _echo_suppression_on(self) -> bool:
+        return bool(getattr(self._voice_cfg, "self_echo_suppression", True))
+
+    def _echo_suppressed(self, phrase: str) -> bool:
+        """True when *phrase* appears in recently played speech — meaning a
+        trigger match is the assistant hearing its own voice off the
+        speakers (reading a doc, quoting the user, announcing verbatim),
+        not the user commanding."""
+        if not self._echo_suppression_on():
+            return False
+        needle = self._match_normalize(phrase).strip()
+        if not needle:
+            return False
+        padded = f" {needle} "
+        return any(
+            padded in f" {spoken} " for spoken in self._live_spoken()
+        )
+
+    def _is_echo_utterance(self, text: str) -> bool:
+        """True when the whole transcript is a contiguous span of recently
+        played speech — a phantom turn opened by the echo tail of a reply
+        rather than anything the user said.
+
+        Contiguity (not word overlap) is what keeps this safe: dropping a
+        real command requires the user to repeat an exact multi-word span
+        of the assistant's last few seconds of speech within the memory
+        window, which does not happen in practice. Below three words the
+        judgement is too weak — "yes"/"no" answers are legitimate turns.
+        """
+        if not self._echo_suppression_on():
+            return False
+        normalized = self._match_normalize(text).strip()
+        if len(normalized.split()) < 3:
+            return False
+        spoken = self._live_spoken()
+        if not spoken:
+            return False
+        joined = f" {' '.join(spoken)} "
+        return f" {normalized} " in joined
+
+    def _barge_phrase_matched(self, text: str) -> Optional[str]:
+        """The barge-in trigger phrase ``text`` contains, if any."""
+        return self._phrases_matched(text, self._barge_phrases())
+
+    def _exit_phrase_matched(self, text: str) -> Optional[str]:
+        """The exit trigger phrase ``text`` contains, if any."""
+        return self._phrases_matched(text, self._exit_phrases())
 
     def _barge_phrase_match(self, text: str) -> bool:
         """True when ``text`` contains any barge-in trigger phrase."""
@@ -1786,6 +1925,11 @@ class VoiceChannel(BaseChannel):
             # it resolves immediately rather than hanging the worker.
             self._resolve_item(item)
             return
+        # Record what actually hits the speakers: the speakable transform,
+        # not the raw item — markdown and code blocks never make a sound,
+        # so they must not echo-suppress triggers either.
+        spoken_text = speakable_text(str(item.get("text") or ""))
+        self._record_spoken_start(spoken_text)
         try:
             while True:
                 try:
@@ -1814,6 +1958,11 @@ class VoiceChannel(BaseChannel):
         finally:
             if error:
                 item["error"] = error
+            # The echo memory anchors its recency at playback end: whatever
+            # the mic bleeds back is transcribed within the next few
+            # seconds, so trigger matching can tell the assistant's own
+            # voice apart.
+            self._record_spoken_end(spoken_text)
             self._resolve_item(item)
 
     def _item_audio_steps(self, item: Dict[str, Any]):

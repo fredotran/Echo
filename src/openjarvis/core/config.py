@@ -1491,6 +1491,20 @@ class VoiceChannelConfig:
     # assistant's own voice decaying in the room cannot trigger a new turn.
     # Raise it on loud speakers / reverberant rooms; lower it for headphones.
     post_playback_gate_seconds: float = 0.4
+    # Self-echo suppression: remember what the assistant spoke for a few
+    # seconds after playback and refuse trigger matches (barge-in / exit
+    # phrase) that appear verbatim in that memory — otherwise the TTS voice
+    # reading text that merely *mentions* a trigger ("say hydro out to
+    # exit", documentation read aloud, verbatim announcements) transcribes
+    # back through the mic and Hydro shuts down or interrupts itself.
+    # Echo-like whole utterances are dropped the same way. Set false to
+    # restore naive matching.
+    self_echo_suppression: bool = True
+    # How long spoken text stays in the echo-suppression memory, in seconds
+    # after playback ends. Must cover the mic bleed plus the STT window and
+    # transcription lag; raise it on slow transcriptions, lower it if you
+    # often repeat a trigger right after the assistant said it.
+    echo_memory_seconds: float = 6.0
     # Barge-in trigger phrase(s). Empty (default) keeps the historical
     # behavior: the wake-word model itself cuts playback — but the TTS voice
     # saying the assistant's name then self-interrupts the reply. Set a

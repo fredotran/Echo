@@ -2121,3 +2121,205 @@ def test_enqueue_after_disconnect_never_hangs(monkeypatch):
     item = channel._enqueue_speech("Too late.")
     assert item["done"].is_set()
     assert item["error"] == "channel stopped"
+
+
+# ---------------------------------------------------------------------------
+# Self-echo suppression: the assistant must not act on its own voice
+# ---------------------------------------------------------------------------
+
+
+def test_echo_suppressed_matches_now_playing_and_recent(monkeypatch):
+    """A trigger phrase is echo while its words are on the speakers or in
+    the recency window — and plain user speech once memory expires."""
+    channel, *_ = _make_channel(monkeypatch, exit_phrase="hydro out")
+    try:
+        assert not channel._echo_suppressed("hydro out")  # nothing spoken yet
+
+        channel._record_spoken_start("You can say hydro out to exit.")
+        assert channel._echo_suppressed("hydro out")
+        assert not channel._echo_suppressed("ok stop")  # absent from speech
+
+        channel._record_spoken_end("You can say hydro out to exit.")
+        assert channel._spoken_now is None
+        assert channel._echo_suppressed("hydro out")  # recency window
+
+        # Expired memory — playback ended long ago: the user is free to
+        # repeat the trigger.
+        with channel._spoken_lock:
+            norm, _ = channel._spoken_recent[-1]
+            channel._spoken_recent[-1] = (norm, time.time() - 30)
+        assert not channel._echo_suppressed("hydro out")
+    finally:
+        channel.disconnect()
+
+
+def test_echo_suppression_disabled_by_config(monkeypatch):
+    channel, *_ = _make_channel(
+        monkeypatch, exit_phrase="hydro out", self_echo_suppression=False
+    )
+    try:
+        channel._record_spoken_start("Say hydro out to exit.")
+        assert not channel._echo_suppressed("hydro out")
+    finally:
+        channel.disconnect()
+
+
+def test_is_echo_utterance_requires_contiguous_span(monkeypatch):
+    channel, *_ = _make_channel(monkeypatch)
+    try:
+        channel._record_spoken_end("You can say hydro out to exit the session.")
+        assert channel._is_echo_utterance("say hydro out to exit")
+        assert channel._is_echo_utterance(
+            "You can say hydro out to exit the session"
+        )
+        # Same words shuffled are not contiguous — never treated as echo.
+        assert not channel._is_echo_utterance("you can hydro exit say")
+        # Novel content is the user, never echo.
+        assert not channel._is_echo_utterance("what time is it now")
+        # Too short to judge — yes/no answers are legitimate turns.
+        assert not channel._is_echo_utterance("hydro out")
+    finally:
+        channel.disconnect()
+
+
+def test_exit_phrase_echo_during_playback_is_suppressed(monkeypatch):
+    """The reply itself mentions the exit phrase: the TTS bleed transcribes
+    back into an exact trigger match, but the channel must stay up — the
+    assistant is reading its own words, not hearing the user."""
+    monkeypatch.setattr(
+        "openjarvis.channels.voice._BARGE_STT_IDLE_INTERVAL_SECONDS", 0.3
+    )
+    monkeypatch.setattr("openjarvis.channels.voice._BARGE_STT_INTERVAL_SECONDS", 0.3)
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch,
+        follow_up_seconds=0.0,
+        barge_in_phrase="ok stop",
+        exit_phrase="echo out",
+        exit_reply="Goodbye, sir.",
+        stt_text="hello",
+    )
+    release = threading.Event()
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "You can say echo out whenever you want me to stop, sir.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)  # transcript "hello" → reply starts playing
+    assert played.wait(timeout=5)
+    FakeOutputStream.write_gate = release  # too late for the first write…
+    # …but playback of a multi-chunk reply holds on regardless in speech;
+    # what matters here is only that frames are evaluated while the memory
+    # covers them — which both now-playing and the recency window provide.
+
+    _wait_for_barge_listener(channel)
+    time.sleep(0.05)
+    stt.text = "echo out"  # the bleed transcribes the trigger verbatim
+    for _ in range(20):  # ~1.6 s — spans several STT checks
+        capture.feed(SPEECH)
+        time.sleep(0.08)
+
+    assert not channel.exit_requested.is_set(), (
+        "echo of the assistant's own voice shut the channel down"
+    )
+    assert not channel._speak_abort.is_set()
+    release.set()
+    channel.disconnect()
+    assert "Goodbye, sir." not in tts.synthesized
+
+
+def test_barge_phrase_echo_during_playback_is_suppressed(monkeypatch):
+    """Same protection for the barge-in trigger: a reply that quotes the
+    trigger phrase must not interrupt itself."""
+    monkeypatch.setattr(
+        "openjarvis.channels.voice._BARGE_STT_IDLE_INTERVAL_SECONDS", 0.3
+    )
+    monkeypatch.setattr("openjarvis.channels.voice._BARGE_STT_INTERVAL_SECONDS", 0.3)
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch,
+        follow_up_seconds=0.0,
+        barge_in_phrase="ok stop",
+        stt_text="hello",
+    )
+
+    def handler(cm):
+        channel.send(
+            cm.conversation_id,
+            "Just say ok stop whenever you want to cut me off, sir.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)
+    assert played.wait(timeout=5)
+
+    _wait_for_barge_listener(channel)
+    time.sleep(0.05)
+    stt.text = "ok stop"  # echo of the reply quoting the trigger
+    for _ in range(20):
+        capture.feed(SPEECH)
+        time.sleep(0.08)
+
+    assert not channel._speak_abort.is_set(), (
+        "echo of the assistant quoting the trigger interrupted the reply"
+    )
+    channel.disconnect()
+
+
+def test_echo_tail_phantom_turn_is_dropped(monkeypatch):
+    """The echo tail of a reply can open a phantom turn after playback
+    ends. The transcript is entirely the assistant's own recent speech:
+    it must be dropped before dispatch — and never reach the exit matcher
+    even though it contains the trigger."""
+    channel, capture, stt, tts, played = _make_channel(
+        monkeypatch,
+        stt_text="hello",
+        exit_phrase="echo out",
+        always_listening=True,
+        follow_up_seconds=0.0,
+    )
+    received = []
+
+    def handler(cm):
+        received.append(cm)
+        channel.send(
+            cm.conversation_id,
+            "You can say echo out whenever you want me to stop, sir.",
+            conversation_id=cm.message_id,
+        )
+
+    channel.on_message(handler)
+    channel.connect()
+    _scripted_turn(capture)  # first turn: "hello" → reply plays
+    assert played.wait(timeout=5)
+
+    # Wait for playback to fully end and the channel to idle again.
+    deadline = time.time() + 5
+    while channel.voice_state != VoiceState.IDLE and time.time() < deadline:
+        time.sleep(0.02)
+    assert channel.voice_state == VoiceState.IDLE
+    time.sleep(0.5)  # past the post-playback input gate
+
+    # The echo tail is heard as a fresh utterance — verbatim slice of what
+    # was just spoken, trigger included.
+    stt.text = "you can say echo out whenever you want"
+    calls_before = stt.calls
+    for _ in range(8):  # ~0.6 s of sustained speech opens the turn
+        capture.feed(SPEECH)
+    for _ in range(4):  # silence ends it → PROCESSING
+        capture.feed(SILENCE)
+
+    deadline = time.time() + 5
+    while stt.calls == calls_before and time.time() < deadline:
+        time.sleep(0.02)
+    assert stt.calls > calls_before, "the echo turn was never transcribed"
+    time.sleep(0.3)  # let the dispatch decision settle
+
+    assert len(received) == 1, "Hydro dispatched its own echo to the agent"
+    assert not channel.exit_requested.is_set()
+    channel.disconnect()
