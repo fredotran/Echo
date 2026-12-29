@@ -8,9 +8,11 @@ synthesis) runs on the local machine.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import click
 from rich.console import Console
@@ -38,6 +40,90 @@ def _set_default_source_mute(muted: bool) -> None:
         )
     except Exception:
         logger.debug("wpctl source mute toggle failed", exc_info=True)
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _is_hydro_process(pid: int) -> bool:
+    """Best-effort check that *pid* is a ``jarvis hydro`` process.
+
+    Guards against PID reuse: a stale lockfile whose PID was recycled by
+    an unrelated process must not block a new instance. Without /proc
+    (non-Linux) the command line cannot be inspected — trust the PID.
+    """
+    cmdline = Path(f"/proc/{pid}/cmdline")
+    if not cmdline.exists():
+        return True
+    try:
+        args = cmdline.read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return b"hydro" in args
+
+
+def _acquire_instance_lock(console: Console) -> Path | None:
+    """Take the single-instance lock, or report the running instance.
+
+    Returns the lock path on success (the caller releases it on exit),
+    ``None`` when another live ``jarvis hydro`` already holds it.
+    """
+    lock = Path.home() / ".openjarvis" / "hydro.lock"
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        console.print(f"[red]Cannot create instance lock {lock}: {exc}[/red]")
+        return None
+    else:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(f"{os.getpid()}\n")
+        return lock
+
+    try:
+        pid = int(lock.read_text().strip())
+    except (OSError, ValueError):
+        pid = -1
+    if pid > 0 and _pid_alive(pid) and _is_hydro_process(pid):
+        console.print(
+            f"[red]Hydro is already running (pid {pid}).[/red]\n"
+            "Stop it first, or delete "
+            f"[dim]{lock}[/dim] if that process is gone."
+        )
+        return None
+
+    # Stale lock (dead or recycled PID) — take it over.
+    try:
+        lock.unlink()
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except OSError:
+        console.print(f"[red]Cannot take over stale instance lock {lock}.[/red]")
+        return None
+    with os.fdopen(fd, "w") as fh:
+        fh.write(f"{os.getpid()}\n")
+    return lock
+
+
+def _release_instance_lock(lock: Path | None) -> None:
+    """Remove the lock file, but only if this process still owns it."""
+    if lock is None:
+        return
+    try:
+        if int(lock.read_text().strip()) == os.getpid():
+            lock.unlink()
+    except (OSError, ValueError):
+        pass
 
 
 def _check_dependencies(console: Console) -> bool:
@@ -141,8 +227,13 @@ def hydro(agent_name: str | None, check: bool) -> None:
         healthy = _check_dependencies(console)
         raise SystemExit(0 if healthy else 1)
 
+    lock = _acquire_instance_lock(console)
+    if lock is None:
+        raise SystemExit(1)
+
     print_banner()
     if not voice_cfg.wake_model_path:
+        _release_instance_lock(lock)
         console.print(
             "[red]No wake word model configured.[/red]\n"
             "Train one for "
@@ -165,6 +256,7 @@ def hydro(agent_name: str | None, check: bool) -> None:
     try:
         system = builder.build()
     except Exception as exc:
+        _release_instance_lock(lock)
         console.print(f"[red]Failed to build the system: {exc}[/red]")
         raise SystemExit(1) from None
 
@@ -176,6 +268,7 @@ def hydro(agent_name: str | None, check: bool) -> None:
     from openjarvis.channels._stubs import ChannelStatus
 
     if channel.status() != ChannelStatus.CONNECTED:
+        _release_instance_lock(lock)
         console.print(
             "[red]Voice channel failed to start.[/red] "
             "Run `jarvis hydro --check` for diagnostics."
@@ -204,12 +297,15 @@ def hydro(agent_name: str | None, check: bool) -> None:
     except KeyboardInterrupt:
         console.print("\n[dim]Stopping…[/dim]")
     finally:
-        if mute_on_exit:
-            # Mute before disconnect: the capture stream stays live while
-            # threads drain, and the mic should already be dead by then.
-            _set_default_source_mute(True)
-        channel.disconnect()
-        system.close()
+        try:
+            if mute_on_exit:
+                # Mute before disconnect: the capture stream stays live while
+                # threads drain, and the mic should already be dead by then.
+                _set_default_source_mute(True)
+            channel.disconnect()
+            system.close()
+        finally:
+            _release_instance_lock(lock)
 
 
 __all__ = ["hydro"]

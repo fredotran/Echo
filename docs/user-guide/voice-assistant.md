@@ -215,6 +215,10 @@ jarvis hydro --check   # diagnose wake word / STT / TTS / microphone
 jarvis hydro           # run the assistant — "hydro out" (if configured) or Ctrl+C to stop
 ```
 
+Only one Hydro instance can run at a time: a second `jarvis hydro` exits
+immediately, reporting the running PID (`~/.openjarvis/hydro.lock`).
+`--check` still works while Hydro is running.
+
 Or embedded in the server with the other channels, when
 `channel.default_channel = "voice"`:
 

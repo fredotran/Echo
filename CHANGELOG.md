@@ -244,6 +244,14 @@ Best-effort — a missing wpctl or failing call is logged, never fatal.
 
 ### Fixed
 
+**`jarvis hydro` is now single-instance.** A second launch while one was
+already running started a parallel wake-word listener — both instances heard
+the wake word and spoke over each other. Hydro now holds a lockfile at
+`~/.openjarvis/hydro.lock`; a second `jarvis hydro` prints the running PID
+and exits before loading any models. Stale locks (dead or recycled PID,
+verified against `/proc/<pid>/cmdline`) are taken over automatically, and
+`--check` diagnostics are unaffected.
+
 **Apple Silicon energy was never measured, only modelled.**
 `telemetry/energy_apple.py` imported `AppleSiliconMonitor` from
 `zeus.device.soc.apple`; no such class has ever existed there. The import
