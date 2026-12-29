@@ -53,3 +53,17 @@ launch it for local testing, stop it when you are done (Ctrl+C, the
 the `hydro` systemd user service exists, prefer
 `systemctl --user start|stop|status hydro` over bare launches — it handles
 the process lifecycle and the single-instance lock for you.
+
+## Running the test suite
+
+The machine's shell exports a ROS Jazzy `PYTHONPATH`, which crashes
+pytest plugin loading (`launch_testing` → missing `lark`). Run tests
+with a clean environment:
+
+```bash
+env -u PYTHONPATH PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/pytest tests/ -q
+```
+
+`tests/channels/test_voice.py` collides with a live `hydro` service
+(single-instance PID lock): stop the service first, or expect
+`test_echo_tail_phantom_turn_is_dropped` to fail spuriously.
