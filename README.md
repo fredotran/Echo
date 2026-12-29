@@ -4,8 +4,9 @@ OpenJarvis plus a fully local, hands-free voice assistant. Say **"Hydro"**
 once and Hydro greets you, then stays in conversation — say **"hydro
 out"** when you're done and it says a farewell and exits.
 Because voice turns run through the tool-calling orchestrator agent, Hydro
-can also *act*: run shell commands, read and write files, search the web,
-query the knowledge base, and delegate whole tasks to managed agents.
+can also *act*: read files and git state, search the web, query the
+knowledge base, remember things — and delegate whole tasks to managed
+agents, including bypass-mode Devin CLI coding sessions.
 
 - **Wake word** — `Hydro`, detected locally with livekit-wakeword (ONNX).
   The first detection of a session is answered with a random greeting
@@ -20,10 +21,24 @@ query the knowledge base, and delegate whole tasks to managed agents.
 - **Voice** — Kyutai Pocket TTS on CPU with per-sentence streaming playback
   and a lookahead pipeline: the next sentence is already being synthesized
   while the current one plays, so phrase boundaries no longer stall.
-- **Hands** — 39 whitelisted tools: shell, git, files, web search, memory,
-  knowledge, PDF, databases, skills — plus a `managed_agent` tool that lets
-  Hydro delegate to persistent agents (**Sherlock** research, **Wolf** monitor,
-  **Coder** reviewer, **Morning** daily briefing).
+- **Hands** — whitelisted tools: file/git reads, web search, memory,
+  knowledge, PDF, speech — plus two voice-confirmed delegation gates:
+  `managed_agent` dispatches work to persistent agents (**Sherlock**
+  research, **Wolf** monitor, **Coder** Devin-task preparer, **DevinWatch**
+  session monitor, **Morning** daily briefing) and `devin_launch` starts a
+  prepared coding session. Both ask aloud before acting, and background
+  agent ticks cannot use them.
+- **Devin CLI delegation** — ask Hydro for a code change and **Coder**
+  explores the repo and prepares a task through `devin_task`
+  (`prepare`/`status`/`list` only — no shell, no way to launch anything).
+  You confirm aloud, `devin_launch` starts the bypass-permission Devin CLI
+  session, and **DevinWatch** polls the task state and reports back.
+  Sessions run inside `systemd-run --user` scopes capped in CPU, memory,
+  swap, IO and process count (at most two concurrent); task state lives in
+  `~/.openjarvis/devin-tasks` — outside the paths agents may write — and
+  the brief's SHA-256 is verified before launch. A capability policy
+  (RBAC) confines every agent to exactly its own tools, and a second
+  `jarvis hydro` exits cleanly instead of doubling the audio.
 - **Code-aware** — every prompt carries the working directory, a compact
   project snapshot (top-level layout plus a README excerpt, virtualenvs and
   build output filtered out) and the local time, so Hydro knows what it is
