@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "voice",
+  "description": "Minimal permissions for the Hydro voice, debug and tasks overlays",
+  "windows": ["voice", "debug", "tasks", "popup"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-start-dragging"
+  ]
+}

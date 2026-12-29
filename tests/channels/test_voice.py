@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import queue
 import struct
 import threading
@@ -14,6 +15,8 @@ import pytest
 from openjarvis.channels._stubs import ChannelStatus
 from openjarvis.channels.voice import (
     _BARGE_ACK_PHRASES,
+    _SPEECH_STEPS_END,
+    _TRANSCRIPT_MAX_ENTRIES,
     VoiceChannel,
     VoiceState,
     _BargeBurstGate,
@@ -2323,3 +2326,119 @@ def test_echo_tail_phantom_turn_is_dropped(monkeypatch):
     assert len(received) == 1, "Hydro dispatched its own echo to the agent"
     assert not channel.exit_requested.is_set()
     channel.disconnect()
+
+
+def test_ui_snapshot_meters_and_captions(monkeypatch):
+    import numpy as np
+
+    channel, _, _, _, _ = _make_channel(monkeypatch)
+    channel._feed_listening(SPEECH)
+    assert channel.ui_snapshot()["input_level"] == 0.25
+    channel._feed_listening(SILENCE)
+    assert channel.ui_snapshot()["input_level"] == 0.0
+    channel._set_state(VoiceState.SPEAKING)
+    levels = []
+    monkeypatch.setattr(
+        channel._speech_out,
+        "write",
+        lambda *_args: levels.append(channel.ui_snapshot()["output_level"]),
+    )
+    channel._write_pcm({"epoch": channel._speech_epoch}, 16000, np.ones(1600) * 0.125)
+    assert levels == [0.5]
+    channel._set_state(VoiceState.IDLE)
+    assert channel.ui_snapshot()["output_level"] == 0
+
+    monkeypatch.setattr(channel, "_transcribe", lambda _frames: "Hydro bonjour")
+    monkeypatch.setattr(channel, "_after_turn", lambda: None)
+    channel._handle_utterance([SPEECH])
+    assert channel.ui_snapshot()["last_user_text"] == "bonjour"
+
+    channel._status = ChannelStatus.CONNECTED
+    monkeypatch.setattr(channel, "_start_barge_listener", lambda: None)
+    monkeypatch.setattr(channel, "_speak", lambda _text: None)
+    assert channel.send("voice", "Hello")
+    assert channel.ui_snapshot()["last_assistant_text"] == "Hello"
+
+
+def test_debug_transcript_survives_turns_and_is_bounded(monkeypatch):
+    channel, _, _, _, _ = _make_channel(monkeypatch)
+    monkeypatch.setattr(channel, "_after_turn", lambda: None)
+    monkeypatch.setattr(channel, "_transcribe", lambda _frames: "Hydro bonjour")
+    channel._handle_utterance([SPEECH])
+    steps = queue.Queue()
+    steps.put(_SPEECH_STEPS_END)
+    channel._play_item({
+        "text": "Bonjour à vous.",
+        "steps_q": steps,
+        "epoch": channel._speech_epoch,
+        "done": threading.Event(),
+    })
+    stale_steps = queue.Queue()
+    stale_steps.put(_SPEECH_STEPS_END)
+    channel._play_item({
+        "text": "Never heard.",
+        "steps_q": stale_steps,
+        "epoch": channel._speech_epoch - 1,
+        "done": threading.Event(),
+    })
+    channel._begin_listening(follow_up=True)
+    monkeypatch.setattr(channel, "_is_echo_utterance", lambda _text: True)
+    channel._handle_utterance([SPEECH])
+
+    transcript = channel.debug_snapshot()["transcript"]
+    assert [(e["role"], e["text"]) for e in transcript] == [
+        ("user", "bonjour"),
+        ("assistant", "Bonjour à vous."),
+        ("ignored", "Hydro bonjour"),
+    ]
+    assert "transcript" not in channel.ui_snapshot()
+
+    for i in range(_TRANSCRIPT_MAX_ENTRIES + 5):
+        channel._record_transcript("user", str(i))
+    transcript = channel.debug_snapshot()["transcript"]
+    assert len(transcript) == _TRANSCRIPT_MAX_ENTRIES
+    assert transcript[0]["text"] == "5"
+
+
+def test_tasks_snapshot_follows_the_voice_turn(monkeypatch):
+    from openjarvis.core.events import EventBus, EventType
+
+    bus = EventBus()
+    voice_cfg = _voice_config()
+    channel = VoiceChannel(
+        bus=bus, config=_fake_config(voice_cfg), voice_config=voice_cfg
+    )
+    monkeypatch.setattr(channel, "_after_turn", lambda: None)
+    monkeypatch.setattr(channel, "_transcribe", lambda _frames: "delegate it")
+    monkeypatch.setattr(channel, "_ask_confirmation", lambda _prompt: False)
+    seen = []
+
+    def handler(_message):
+        bus.publish(EventType.TOOL_CALL_START, {"tool": "web_search"})
+        bus.publish(EventType.TOOL_CALL_END, {"tool": "web_search", "success": True})
+        seen.append(channel.tasks_snapshot()["tasks"][0]["status"])
+        assert channel._confirm_tool_call("Sure?") is False
+
+    channel.on_message(handler)
+    channel._handle_utterance([SPEECH])
+    (task,) = channel.tasks_snapshot()["tasks"]
+    assert seen == ["running"]
+    assert (task["request"], task["status"]) == ("delegate it", "declined")
+
+
+def test_connect_respects_other_hydro_lock_but_not_own(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    lock = tmp_path / ".openjarvis" / "hydro.lock"
+    lock.parent.mkdir()
+    monkeypatch.setattr("openjarvis.cli.hydro_cmd._pid_alive", lambda _pid: True)
+    monkeypatch.setattr("openjarvis.cli.hydro_cmd._is_hydro_process", lambda _pid: True)
+    channel, _, _, _, _ = _make_channel(monkeypatch)
+    lock.write_text(str(os.getpid() + 1))
+    channel.connect()
+    assert channel.status() == ChannelStatus.ERROR
+    lock.write_text(str(os.getpid()))
+    channel.connect()
+    try:
+        assert channel.status() == ChannelStatus.CONNECTED
+    finally:
+        channel.disconnect()

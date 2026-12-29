@@ -1,0 +1,30 @@
+.tasks-summary { position: relative; z-index: 2; flex-shrink: 0; margin: 4px 12px 8px; color: #a3bdcc; font-size: 11px; font-variant-numeric: tabular-nums; }
+.tasks-list { position: relative; z-index: 2; flex: 1; min-height: 0; margin: 0 12px 6px; padding-right: 8px; border-top: 1px solid #9bc0cf33; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: #82d8e688 transparent; }
+.tasks-list:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.tasks-list ul { margin: 0; padding: 0; list-style: none; }
+.tasks-empty { margin: 10px 0; color: #a3bdcc; font-size: 12px; line-height: 1.45; }
+.task { padding: 10px 0; overflow-wrap: anywhere; }
+.task + .task { border-top: 1px solid #9bc0cf22; }
+.task-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; font-size: 11px; }
+.task-cracked { flex: none; width: 18px; height: 18px; color: #ff9f9f; }
+.task-category { color: #c9b8f5; font-weight: 600; }
+.task-meta time { margin-left: auto; color: #8caabc; font-variant-numeric: tabular-nums; }
+.task h2 { margin: 3px 0 6px; color: #edf9ff; font-size: 13px; font-weight: 600; line-height: 1.4; }
+.task-action { display: flex; gap: 8px; margin: 3px 0; color: #a3bdcc; font-size: 12px; line-height: 1.4; }
+.task-action > span:last-child { min-width: 0; }
+.task-action b { color: #d3e6ef; font-weight: 600; }
+.task-substeps { padding-left: 15px !important; }
+.task-dot { flex: none; width: 7px; height: 7px; margin-top: 5px; border: 1px solid currentColor; border-radius: 50%; }
+.task-dot.task-done, .task-dot.task-failed, .task-dot.task-running { background: currentColor; }
+.task-running { color: #6fe0f2; }
+.task-waiting { color: #ffd38a; }
+.task-queued, .task-declined { color: #9fb2be; }
+.task-done { color: #8be3b4; }
+.task-failed { color: #ff9f9f; }
+.task-dot.task-running { animation: task-pulse 1.6s ease-in-out infinite; }
+.task-result { margin: 2px 0 4px 15px; font-size: 12px; }
+.task-result summary { width: fit-content; color: var(--accent); cursor: pointer; }
+.task-result summary:focus-visible { outline: 1px solid var(--accent); }
+.task-result p { margin: 4px 0; color: #c4d8e2; line-height: 1.45; white-space: pre-wrap; }
+@keyframes task-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .task-dot.task-running { animation: none; } }

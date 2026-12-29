@@ -958,6 +958,7 @@ class AgentExecutor:
                     "agent_id": agent_id,
                     "duration": duration,
                     "status": "ok",
+                    "result": (result.content or "")[:2000] if result else "",
                 },
             )
         elif isinstance(error, EscalateError):

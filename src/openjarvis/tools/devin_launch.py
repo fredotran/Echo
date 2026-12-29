@@ -58,6 +58,27 @@ def _status(task_dir: Path) -> str:
     return status_file.read_text().strip()
 
 
+def live_status(task_dir: Path) -> str:
+    """Current state of a started task, without writing the status file.
+
+    ``devin-task`` only persists ``running`` -> terminal transitions when one
+    of its own commands runs, so derive them here the same way.
+    """
+    try:
+        status = _status(task_dir)
+        if status != "running":
+            return status
+        exit_code = task_dir / "exit_code"
+        if exit_code.exists():
+            return "done" if exit_code.read_text().strip() == "0" else "failed"
+        os.kill(int((task_dir / "pid").read_text().strip()), 0)
+    except PermissionError:
+        return "running"
+    except (OSError, ValueError):
+        return "crashed"
+    return "running"
+
+
 @ToolRegistry.register("devin_launch")
 class DevinLaunchTool(BaseTool):
     """Launch a prepared Devin CLI session (bypass permissions) for a task."""

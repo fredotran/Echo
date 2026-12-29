@@ -80,6 +80,9 @@ class ChannelBridge:
             result.extend(ch.list_channels())
         return result
 
+    def get_channel(self, channel_id: str) -> Optional[BaseChannel]:
+        return self._channels.get(channel_id)
+
     def status(self) -> ChannelStatus:
         statuses = [ch.status() for ch in self._channels.values()]
         if not statuses:

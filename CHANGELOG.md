@@ -37,6 +37,14 @@ bypass-mode sessions while background ticks fail closed. It refuses task ids
 that are unknown, malformed, or no longer in `prepared` state, and speaks a
 custom confirmation prompt naming the target repo.
 
+**Hydro overlays.** `jarvis hydro` now starts a compact always-on-top overlay
+showing the voice state, independent of OpenJarvis Desktop (`--no-overlay`
+disables it). Delegated tasks appear as pop-ups when they start, need spoken
+confirmation, finish or fail; separate windows list all tasks
+(`--tasks-overlay`) and live transcripts (`--debug-overlay`). They read an
+unauthenticated loopback endpoint (`[channel.voice] ui_port`, default 8010).
+The executable is built from `frontend/hydro-overlay`.
+
 **Delegated-session hardening.** Dangerous-mode Devin sessions no longer run
 in the main checkout: `devin-task start` creates a GitButler linked worktree
 on a dedicated `devin/<id>` branch, so the user's and other agents'

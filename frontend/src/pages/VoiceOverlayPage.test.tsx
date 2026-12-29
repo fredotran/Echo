@@ -1,0 +1,67 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { VoiceOverlay } from './VoiceOverlayPage';
+import type { VoiceSnapshot } from '../lib/voice-state';
+
+const snapshot: VoiceSnapshot = {
+  state: 'listening',
+  channel_status: 'connected',
+  input_level: 0.6,
+  output_level: 0.2,
+  session_active: true,
+  assistant_name: 'Hydro',
+  last_user_text: 'Bonjour',
+  last_assistant_text: 'Salut',
+  exit_requested: false,
+  uptime_s: 2,
+};
+
+describe('voice overlay', () => {
+  it('gives each state its own panel and visual', () => {
+    for (const [state, visual] of [
+      ['listening', 'listening'], ['processing', 'processing'], ['speaking', 'response'],
+      ['muted', 'muted'], ['error', 'error'],
+    ] as const) {
+      const markup = renderToStaticMarkup(<VoiceOverlay status={{ ...snapshot, state }} />);
+      expect(markup).toContain(`voice-card voice-${state}`);
+      expect(markup).toContain(`visual-${visual}"`);
+    }
+  });
+
+  it('keeps controls and English status labels without conversation text', () => {
+    const listening = renderToStaticMarkup(<VoiceOverlay status={snapshot} />);
+    expect(listening).toContain('aria-label="Move overlay"');
+    expect(listening).toContain('Drag anywhere to move');
+    expect(listening).toContain('aria-label="Minimize overlay"');
+    expect(listening).toContain('aria-label="Close overlay"');
+    for (const [state, expected] of [
+      ['idle', 'Standing by'],
+      ['listening', 'Listening'],
+      ['processing', 'Thinking'],
+      ['speaking', 'Speaking'],
+      ['muted', 'Mic muted'],
+      ['error', 'Error'],
+    ] as const) {
+      const markup = renderToStaticMarkup(<VoiceOverlay status={{ ...snapshot, state }} />);
+      expect(markup).toContain(expected);
+      expect(markup).not.toContain('Bonjour');
+      expect(markup).not.toContain('Salut');
+    }
+    expect(renderToStaticMarkup(<VoiceOverlay status={{ state: 'off' }} />)).toContain('Offline');
+    expect(renderToStaticMarkup(<VoiceOverlay status={{ state: 'unavailable' }} />)).toContain('Unavailable');
+    expect(renderToStaticMarkup(<VoiceOverlay status={{ ...snapshot, exit_requested: true }} />))
+      .toContain('Shutting down');
+  });
+
+  it('keeps long names accessible without displaying long transcripts', () => {
+    const name = 'Assistant' + 'LongName'.repeat(20);
+    const transcript = `${'UnbrokenText'.repeat(100)}\nSecond line`;
+    const markup = renderToStaticMarkup(
+      <VoiceOverlay status={{ ...snapshot, state: 'speaking', assistant_name: name, last_assistant_text: transcript }} />,
+    );
+    expect(markup).toContain(name);
+    expect(markup).not.toContain(transcript);
+    expect(markup).toContain('aria-label="Voice status"');
+    expect(markup).toContain('class="voice-brand" tabindex="0"');
+  });
+});

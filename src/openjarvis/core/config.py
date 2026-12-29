@@ -1445,6 +1445,7 @@ class VoiceChannelConfig:
     """
 
     assistant_name: str = "Hydro"
+    ui_port: int = 8010  # Loopback status endpoint for the desktop overlay.
     wake_backend: str = "livekit"
     wake_model_path: str = ""
     wake_threshold: float = 0.5

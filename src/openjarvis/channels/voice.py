@@ -15,6 +15,7 @@ by timestamp so Hydro never answers its own voice.
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import random
 import re
@@ -37,6 +38,9 @@ from openjarvis.core.registry import ChannelRegistry
 
 logger = logging.getLogger(__name__)
 
+_INPUT_LEVEL_FULL_SCALE = 4000.0
+_TRANSCRIPT_MAX_ENTRIES = 200
+_OUTPUT_LEVEL_FULL_SCALE = 0.25
 # Replies are spoken sentence by sentence so playback starts after the first
 # chunk instead of after the whole reply. Mirrors cli/_voice_chat.py.
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
@@ -573,6 +577,18 @@ class VoiceChannel(BaseChannel):
         self._handlers: List[ChannelHandler] = []
         self._status = ChannelStatus.DISCONNECTED
         self._state = VoiceState.IDLE
+        self._input_level = 0.0
+        self._output_level = 0.0
+        self._last_user_text = ""
+        self._last_assistant_text = ""
+        from openjarvis.channels.voice_tasks import VoiceTaskBoard
+
+        self._tasks = VoiceTaskBoard(bus)
+        # In-memory only, for the debug overlay; never written to disk.
+        self._transcript: deque = deque(maxlen=_TRANSCRIPT_MAX_ENTRIES)
+        self._transcript_seq = 0
+        self._transcript_lock = threading.Lock()
+        self._connected_at = 0.0
         self._stop_event = threading.Event()
         self._started_event = threading.Event()
         self._start_error: Optional[str] = None
@@ -684,6 +700,25 @@ class VoiceChannel(BaseChannel):
         """Start the always-on listening thread."""
         if self._thread is not None and self._thread.is_alive():
             return
+        from pathlib import Path
+
+        from openjarvis.cli.hydro_cmd import _is_hydro_process, _pid_alive
+
+        lock = Path.home() / ".openjarvis" / "hydro.lock"
+        try:
+            pid = int(lock.read_text().strip())
+        except (OSError, ValueError):
+            pid = -1
+        if (
+            pid > 0 and pid != os.getpid()
+            and _pid_alive(pid) and _is_hydro_process(pid)
+        ):
+            logger.warning(
+                "Voice channel unavailable: Hydro already runs as pid %s", pid
+            )
+            self._status = ChannelStatus.ERROR
+            self._state = VoiceState.ERROR
+            return
         self._stop_event.clear()
         self._speech_stop.clear()
         self.exit_requested.clear()
@@ -700,11 +735,14 @@ class VoiceChannel(BaseChannel):
         self._thread.start()
         if not self._started_event.wait(timeout=15):
             self._status = ChannelStatus.ERROR
+            self._state = VoiceState.ERROR
             logger.error("Voice channel startup timed out")
             return
         if self._start_error is not None:
             self._status = ChannelStatus.ERROR
             logger.error("Voice channel failed to start: %s", self._start_error)
+        else:
+            self._connected_at = time.monotonic()
 
     def disconnect(self) -> None:
         """Stop listening and release the microphone."""
@@ -728,6 +766,56 @@ class VoiceChannel(BaseChannel):
         self._speech_out.close()
         self._thread = None
         self._status = ChannelStatus.DISCONNECTED
+        self._input_level = 0.0
+        self._output_level = 0.0
+        self._connected_at = 0.0
+
+    def ui_snapshot(self) -> dict:
+        """Return local voice state and levels, never raw audio."""
+        return {
+            "state": self._state.value,
+            "channel_status": self._status.value,
+            "input_level": round(self._input_level, 4),
+            "output_level": round(self._output_level, 4)
+            if self._state == VoiceState.SPEAKING else 0.0,
+            "session_active": self._session_active,
+            "assistant_name": self._voice_cfg.assistant_name,
+            "last_user_text": self._last_user_text,
+            "last_assistant_text": self._last_assistant_text,
+            "exit_requested": self.exit_requested.is_set(),
+            "uptime_s": round(time.monotonic() - self._connected_at, 1)
+            if self._connected_at else 0.0,
+        }
+
+    def debug_snapshot(self) -> dict:
+        """Return the UI snapshot plus the recent in-memory transcript."""
+        with self._transcript_lock:
+            transcript = list(self._transcript)
+        return {**self.ui_snapshot(), "transcript": transcript}
+
+    def tasks_snapshot(self) -> dict:
+        """Return the UI snapshot plus the work started by voice requests."""
+        return {**self.ui_snapshot(), "tasks": self._tasks.snapshot()}
+
+    def _record_transcript(self, role: str, text: str) -> None:
+        text = text.strip()
+        if not text:
+            return
+        with self._transcript_lock:
+            self._transcript_seq += 1
+            self._transcript.append({
+                "id": self._transcript_seq,
+                "role": role,
+                "text": text,
+                "time": time.time(),
+            })
+
+    def _meter_input(self, pcm: bytes) -> float:
+        from openjarvis.speech.capture import pcm_rms
+
+        rms = pcm_rms(pcm)
+        self._input_level = min(1.0, rms / _INPUT_LEVEL_FULL_SCALE)
+        return rms
 
     # -- send / receive --------------------------------------------------------
 
@@ -751,6 +839,7 @@ class VoiceChannel(BaseChannel):
             # Speaking only makes sense while the channel runs; this also
             # keeps contract tests on unconnected channels silent.
             return False
+        self._last_assistant_text = content
         # When the LLM streamed its reply, sentences were already spoken
         # through sentence_callback during ask() — skip re-speaking, but
         # keep the bookkeeping (gates, events, barge-in ack) below.
@@ -1115,13 +1204,15 @@ class VoiceChannel(BaseChannel):
                 try:
                     pcm, captured_at = capture.read(timeout=0.5)
                 except queue.Empty:
+                    self._input_level = 0.0
                     continue
+                rms = self._meter_input(pcm)
                 if captured_at < self._input_gate_until:
                     continue
                 if self._state == VoiceState.IDLE:
-                    self._feed_idle(pcm)
+                    self._feed_idle(pcm, rms)
                 elif self._state == VoiceState.LISTENING:
-                    self._feed_listening(pcm)
+                    self._feed_listening(pcm, rms)
         except Exception:
             logger.exception("Voice loop crashed")
             self._state = VoiceState.ERROR
@@ -1129,10 +1220,10 @@ class VoiceChannel(BaseChannel):
         finally:
             capture.stop()
 
-    def _feed_idle(self, pcm: bytes) -> None:
+    def _feed_idle(self, pcm: bytes, rms: Optional[float] = None) -> None:
         self._preroll.append(pcm)
         if self._session_active and self._voice_cfg.always_listening:
-            self._feed_idle_speech(pcm)
+            self._feed_idle_speech(pcm, rms)
             return
         wake = self._get_wake()
         try:
@@ -1160,7 +1251,7 @@ class VoiceChannel(BaseChannel):
             self._beep()
             self._gate_input(0.25)
 
-    def _feed_idle_speech(self, pcm: bytes) -> None:
+    def _feed_idle_speech(self, pcm: bytes, rms: Optional[float] = None) -> None:
         """Always-listening idle: sustained speech starts a turn directly.
 
         Runs instead of the wake-word detector once ``_session_active`` —
@@ -1168,12 +1259,10 @@ class VoiceChannel(BaseChannel):
         window rejects clicks and bumps; the preroll already holds the
         speech onset for the utterance.
         """
-        from openjarvis.speech.capture import pcm_rms
-
         threshold = (
             self._voice_cfg.idle_speech_threshold or self._voice_cfg.silence_threshold
         )
-        if pcm_rms(pcm) > threshold:
+        if (self._meter_input(pcm) if rms is None else rms) > threshold:
             self._idle_speech_frames += 1
             if (
                 self._idle_speech_frames * self._frame_seconds
@@ -1188,11 +1277,10 @@ class VoiceChannel(BaseChannel):
         else:
             self._idle_speech_frames = 0
 
-    def _feed_listening(self, pcm: bytes) -> None:
-        from openjarvis.speech.capture import pcm_rms
-
+    def _feed_listening(self, pcm: bytes, rms: Optional[float] = None) -> None:
         self._utterance.append(pcm)
-        if pcm_rms(pcm) > self._voice_cfg.silence_threshold:
+        level = self._meter_input(pcm) if rms is None else rms
+        if level > self._voice_cfg.silence_threshold:
             self._speech_started = True
             self._silence_frames = 0
         else:
@@ -1223,6 +1311,8 @@ class VoiceChannel(BaseChannel):
             self._handle_utterance(frames)
 
     def _begin_listening(self, *, follow_up: bool, barged: bool = False) -> None:
+        self._last_user_text = ""
+        self._last_assistant_text = ""
         self._session_active = True
         self._idle_speech_frames = 0
         self._utterance = [] if follow_up else list(self._preroll)
@@ -1259,6 +1349,7 @@ class VoiceChannel(BaseChannel):
         # silence in the room.
         if self._is_echo_utterance(text):
             logger.info("Echo of own speech ignored (%r)", text)
+            self._record_transcript("ignored", text)
             self._enter_idle()
             return
         # The exit phrase is matched on the raw transcript — before the
@@ -1268,6 +1359,7 @@ class VoiceChannel(BaseChannel):
         # those very words aloud.
         exiting = self._exit_phrase_matched(text)
         if exiting and not self._echo_suppressed(exiting):
+            self._record_transcript("user", text)
             self._handle_exit_command()
             return
         if exiting:
@@ -1279,6 +1371,8 @@ class VoiceChannel(BaseChannel):
             self._enter_idle()
             return
 
+        self._last_user_text = text
+        self._record_transcript("user", text)
         logger.info("Voice input: %s", text)
         message = ChannelMessage(
             channel="voice",
@@ -1289,6 +1383,7 @@ class VoiceChannel(BaseChannel):
             metadata={"wake_backend": self._voice_cfg.wake_backend},
         )
         self.sentence_callback = self._speak_stream_sentence
+        self._tasks.begin(text)
         try:
             for handler in self._handlers:
                 try:
@@ -1297,6 +1392,7 @@ class VoiceChannel(BaseChannel):
                     logger.exception("Voice message handler error")
         finally:
             self.sentence_callback = None
+            self._tasks.end()
         self._after_turn()
 
     def _after_turn(self) -> None:
@@ -1443,6 +1539,7 @@ class VoiceChannel(BaseChannel):
                     pcm, captured_at = capture.read(timeout=0.1)
                 except queue.Empty:
                     continue
+                self._meter_input(pcm)
                 if captured_at < started_at:
                     continue
                 with self._wake_lock:
@@ -1495,6 +1592,7 @@ class VoiceChannel(BaseChannel):
                     pcm, captured_at = capture.read(timeout=0.1)
                 except queue.Empty:
                     continue
+                self._meter_input(pcm)
                 if captured_at < started_at:
                     continue
                 buf += pcm
@@ -1929,6 +2027,11 @@ class VoiceChannel(BaseChannel):
         # not the raw item — markdown and code blocks never make a sound,
         # so they must not echo-suppress triggers either.
         spoken_text = speakable_text(str(item.get("text") or ""))
+        if spoken_text:
+            self._last_assistant_text = spoken_text
+            # Items queued behind an interruption are drained, never heard.
+            if not self._item_stale(item):
+                self._record_transcript("assistant", spoken_text)
         self._record_spoken_start(spoken_text)
         try:
             while True:
@@ -1945,6 +2048,7 @@ class VoiceChannel(BaseChannel):
                 if step[0] == "audio":
                     self._write_pcm(item, step[1], step[2])
                 else:
+                    self._output_level = 0.0
                     self._speech_out.silence(step[1], self._speak_abort)
                 if self._speak_abort.is_set() or self._item_stale(item):
                     break
@@ -2097,8 +2201,12 @@ class VoiceChannel(BaseChannel):
         for offset in range(0, data.size, step):
             if self._speak_abort.is_set() or self._item_stale(item):
                 return
+            chunk = data[offset : offset + step]
+            self._output_level = min(
+                1.0, float(np.sqrt(np.mean(chunk * chunk))) / _OUTPUT_LEVEL_FULL_SCALE
+            )
             self._speech_out.write(
-                data[offset : offset + step],
+                chunk,
                 sample_rate,
                 self._speak_abort,
             )
@@ -2210,6 +2318,15 @@ class VoiceChannel(BaseChannel):
         transcribed. Only an explicit yes approves; silence, timeout,
         ambiguous or off-topic answers refuse.
         """
+        self._tasks.confirmation_started(prompt)
+        approved = False
+        try:
+            approved = self._ask_confirmation(prompt)
+        finally:
+            self._tasks.confirmation_ended(approved)
+        return approved
+
+    def _ask_confirmation(self, prompt: str) -> bool:
         try:
             with self._confirm_lock:
                 # A stale abort flag (e.g. an earlier barge-in this turn)
@@ -2270,10 +2387,12 @@ class VoiceChannel(BaseChannel):
         if not frames or not speech_started:
             return ""
         try:
-            return self._transcribe(frames)
+            text = self._transcribe(frames)
         except Exception:
             logger.exception("Confirmation transcription failed")
             return ""
+        self._record_transcript("user", text)
+        return text
 
     def _set_state(self, state: VoiceState) -> None:
         # Compare by value (==), not identity: tool_resolver reloads
@@ -2287,6 +2406,7 @@ class VoiceChannel(BaseChannel):
         )
         self._state = state
         if leaving_speaking:
+            self._output_level = 0.0
             # Reply finished (or was cut): stop the stream but keep it
             # negotiated — the next reply restarts it in ~0 ms instead of
             # paying a fresh PortAudio open + priming silence every turn.

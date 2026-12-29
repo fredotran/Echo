@@ -10,7 +10,10 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import signal
 import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -21,6 +24,63 @@ from openjarvis.cli._banner import print_banner
 from openjarvis.core.config import load_config
 
 logger = logging.getLogger(__name__)
+
+
+def _start_voice_overlay(
+    port: int, console: Console, *, debug: bool = False, tasks: bool = False
+) -> subprocess.Popen | None:
+    if sys.platform.startswith("linux") and not (
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    ):
+        console.print(
+            "[yellow]No graphical display; continuing without the Hydro "
+            "overlay.[/yellow]"
+        )
+        return None
+
+    executable = shutil.which("hydro-overlay")
+    if executable is None:
+        name = "hydro-overlay.exe" if os.name == "nt" else "hydro-overlay"
+        local = (
+            Path(__file__).resolve().parents[3]
+            / "frontend"
+            / "hydro-overlay"
+            / "target"
+            / "release"
+            / name
+        )
+        if local.is_file():
+            executable = str(local)
+    if executable is None:
+        console.print(
+            "[yellow]Hydro overlay not built or not on PATH; continuing without it. "
+            "See docs/user-guide/voice-assistant.md.[/yellow]"
+        )
+        return None
+    try:
+        command = [executable, "--port", str(port)]
+        if debug:
+            command.append("--debug")
+        if tasks:
+            command.append("--tasks")
+        return subprocess.Popen(command)
+    except OSError as exc:
+        console.print(f"[yellow]Cannot start Hydro overlay: {exc}[/yellow]")
+        return None
+
+
+def _stop_voice_overlay(process: subprocess.Popen | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    try:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    except OSError:
+        logger.warning("Could not stop the Hydro overlay process", exc_info=True)
 
 
 def _set_default_source_mute(muted: bool) -> None:
@@ -216,8 +276,33 @@ def _check_dependencies(console: Console) -> bool:
     default=False,
     help="Verify wake word/STT/TTS/microphone health and exit.",
 )
-def hydro(agent_name: str | None, check: bool) -> None:
+@click.option("--ui-port", type=click.IntRange(1, 65535), default=None)
+@click.option(
+    "--no-overlay", is_flag=True, help="Run without the graphical Hydro overlay."
+)
+@click.option(
+    "--debug-overlay",
+    is_flag=True,
+    help="Also open the debug overlay with live transcripts.",
+)
+@click.option(
+    "--tasks-overlay",
+    is_flag=True,
+    help="Also open the overlay listing the tasks delegated to Hydro.",
+)
+def hydro(
+    agent_name: str | None,
+    check: bool,
+    ui_port: int | None,
+    no_overlay: bool,
+    debug_overlay: bool,
+    tasks_overlay: bool,
+) -> None:
     """Start Hydro, the hands-free voice assistant (Ctrl+C to stop)."""
+    if no_overlay and (debug_overlay or tasks_overlay):
+        raise click.UsageError(
+            "--debug-overlay and --tasks-overlay cannot be used with --no-overlay."
+        )
     console = Console()
     config = load_config()
     voice_cfg = config.channel.voice
@@ -277,6 +362,13 @@ def hydro(agent_name: str | None, check: bool) -> None:
         system.close()
         raise SystemExit(1)
 
+    from openjarvis.channels.voice_ui import VoiceStatusServer
+
+    ui_server = VoiceStatusServer(channel, ui_port or voice_cfg.ui_port)
+    ui_available = ui_server.start()
+    if not ui_available:
+        console.print("[yellow]Voice overlay endpoint unavailable.[/yellow]")
+
     # Localhost announce endpoint: external watchers POST text and Hydro
     # speaks it verbatim (no LLM). Never fatal — a busy port must not
     # keep the voice assistant down.
@@ -308,9 +400,34 @@ def hydro(agent_name: str | None, check: bool) -> None:
         f"Say [bold]{voice_cfg.assistant_name}[/bold] followed by your request. "
         "[dim]Ctrl+C to stop.[/dim]"
     )
+    previous_sigterm = None
+    if threading.current_thread() is threading.main_thread():
+        previous_sigterm = signal.getsignal(signal.SIGTERM)
+        if previous_sigterm == signal.SIG_DFL:
+
+            def interrupt_on_terminate(_signum: int, _frame: object) -> None:
+                raise KeyboardInterrupt
+
+            signal.signal(signal.SIGTERM, interrupt_on_terminate)
+        else:
+            previous_sigterm = None
+    overlay = None
     try:
+        if ui_available and not no_overlay:
+            overlay = _start_voice_overlay(
+                ui_server.port, console, debug=debug_overlay, tasks=tasks_overlay
+            )
         while True:
             time.sleep(0.5)
+            if overlay is not None:
+                status = overlay.poll()
+                if status is not None:
+                    if status != 0:
+                        console.print(
+                            f"[yellow]Hydro overlay exited with status {status}; "
+                            "Hydro is still running.[/yellow]"
+                        )
+                    overlay = None
             if channel.exit_requested.is_set():
                 console.print("\n[dim]Exit phrase heard — shutting down.[/dim]")
                 break
@@ -318,6 +435,8 @@ def hydro(agent_name: str | None, check: bool) -> None:
         console.print("\n[dim]Stopping…[/dim]")
     finally:
         try:
+            _stop_voice_overlay(overlay)
+            ui_server.stop()
             if announcer is not None:
                 announcer.stop()
             if mute_on_exit:
@@ -327,6 +446,8 @@ def hydro(agent_name: str | None, check: bool) -> None:
             channel.disconnect()
             system.close()
         finally:
+            if previous_sigterm is not None:
+                signal.signal(signal.SIGTERM, previous_sigterm)
             _release_instance_lock(lock)
 
 

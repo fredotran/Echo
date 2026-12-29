@@ -93,6 +93,7 @@ CLAUDE.md
 
 # Tauri auto-generated schemas
 **/src-tauri/gen/schemas/
+frontend/hydro-overlay/gen/schemas/
 
 # NFS lock artifacts
 .nfs*

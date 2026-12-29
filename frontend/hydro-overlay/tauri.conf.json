@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Hydro Overlay",
+  "version": "1.0.1",
+  "identifier": "com.openjarvis.hydro-overlay",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "capabilities": ["voice"],
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:*; img-src 'self' data: blob:"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["../public/pwa-192x192.png"]
+  }
+}

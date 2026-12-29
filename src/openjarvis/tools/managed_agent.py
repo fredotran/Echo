@@ -203,6 +203,7 @@ class ManagedAgentTool(BaseTool):
             )
 
         manager.send_message(agent_id, task.strip(), mode="immediate")
+        metadata = {"agent_id": agent_id, "agent_name": name}
 
         executor = getattr(self._system, "agent_executor", None) if self._system else None
         if executor is None and self._system is not None:
@@ -227,6 +228,7 @@ class ManagedAgentTool(BaseTool):
                     "scheduled tick or `jarvis agents run`."
                 ),
                 success=True,
+                metadata=metadata,
             )
 
         already_running = agent.get("status") == "running"
@@ -261,7 +263,12 @@ class ManagedAgentTool(BaseTool):
                 "Its tick is running in the background — ask for its status "
                 "later to hear the findings."
             )
-        return ToolResult(tool_name=self.tool_id, content=content, success=True)
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=content,
+            success=True,
+            metadata=metadata,
+        )
 
     def _status(self, manager: Any, agent: dict) -> ToolResult:
         agent_id = agent["id"]

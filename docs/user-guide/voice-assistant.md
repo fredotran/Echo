@@ -22,6 +22,78 @@ microphone (16 kHz)
 No audio is ever written to disk: frames live in a bounded in-memory ring
 buffer and are discarded as soon as they are processed.
 
+## Hydro voice overlay
+
+`jarvis hydro` starts a separate, always-on-top Hydro overlay and closes it
+when Hydro stops. It does not start or require OpenJarvis Desktop or
+`jarvis serve`. Closing the overlay does not stop Hydro; restart Hydro to
+show it again. Use the title bar's minimize button to send it to the taskbar
+and restore it from there, or drag the panel to move it. Buttons and
+scrollbars remain interactive. A compositor is
+needed for window transparency.
+**Listening** shows a radar with the microphone level, **Thinking** a rounded
+panel with shapes turning between cube and circle, and **Speaking** a
+constellation with a waveform driven by voice output. **Listening** and
+**Speaking** share the same panel shape. An eclipse marks a muted
+microphone; a cracked planet marks voice errors and failed tasks.
+The panel shape and visual elements transition smoothly between states;
+reduced-motion settings disable these animations.
+The voice overlay does not display conversation text. Its **≡** button opens
+or closes a separate debug overlay with the live transcript, state and audio
+levels; `jarvis hydro --debug-overlay` opens it at startup. It also shows
+utterances ignored as echoes of Hydro's own speech. The last 200 entries are
+kept in memory until Hydro stops and are never written to disk by this feature.
+
+Delegated tasks appear as pop-ups in the top-right corner of the screen, without
+taking keyboard focus: briefly when a task starts and when it finishes or fails,
+and for as long as Hydro waits for your spoken confirmation. **×** dismisses a
+pop-up until the task's status changes. Pop-ups need the voice overlay to be
+open (it can be minimized) and are not shown while the tasks overlay is open.
+
+The **✓** button opens or closes the tasks overlay, also available at startup
+with `jarvis hydro --tasks-overlay`. It lists the last 50 spoken requests that
+made Hydro use a tool (coding, web search, managed agents and so on) with their
+steps, status and short result. Managed agents and Devin sessions are followed
+after Hydro has answered. Plain conversation is not listed, and the list is
+cleared when Hydro stops. Tasks are delegated by voice; the overlay only shows
+their progress.
+
+Long names and the
+status area can be scrolled with the keyboard. The window has a minimum size
+to keep controls visible.
+
+Build the standalone executable once. On Ubuntu 24.04+ or Debian 12+,
+install the system packages listed in `frontend/requirements-ubuntu.txt`
+from the repository root:
+
+```bash
+sudo apt-get update
+xargs -r sudo apt-get install -y -- < frontend/requirements-ubuntu.txt
+cd frontend
+npm ci  # only needed when frontend dependencies are not already installed
+npm run build:tauri
+cd hydro-overlay
+cargo build --release
+```
+
+Node.js, npm, Rust and `uv` are separate prerequisites; JavaScript and Rust
+dependencies are specified in `frontend/package-lock.json` and
+`frontend/hydro-overlay/Cargo.lock`. Run `jarvis hydro` from your usual environment;
+it finds `frontend/hydro-overlay/target/release/hydro-overlay` in a source checkout
+or an executable named `hydro-overlay` on `PATH`. Rebuild the overlay after
+changing its frontend or native code. If the executable or graphical display
+is unavailable, Hydro warns and continues without the overlay. Use
+`jarvis hydro --no-overlay` for a headless session.
+
+Hydro exposes a read-only status endpoint on
+`127.0.0.1:8010`; set `[channel.voice] ui_port` or pass `--ui-port` to
+choose another port. If busy, Hydro tries the next ten ports and passes the
+actual port to its overlay. The endpoint exposes state, audio levels, and
+recent transcript text (`/voice/debug` returns the last 200 entries) and
+delegated tasks with their results (`/voice/tasks`), not audio. It has no authentication:
+**other local processes can read it**. Do not run Hydro and a voice channel
+in `jarvis serve` against the same microphone.
+
 ## Requirements
 
 ```bash

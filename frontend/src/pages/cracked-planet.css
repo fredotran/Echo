@@ -1,0 +1,11 @@
+.cracked-planet { overflow: visible; }
+.cracked-planet path { fill: currentColor; }
+.cracked-planet .crack-orbit { fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; opacity: .55; }
+.crack-left, .crack-right { transform-origin: 50px 82px; animation: crack-left 3.2s ease-in-out infinite; }
+.crack-left { transform: translateX(-3px) rotate(-5deg); }
+.cracked-planet .crack-right { opacity: .72; transform: translateX(3px) rotate(5deg); animation-name: crack-right; }
+.crack-shards { animation: crack-shards 3.2s ease-in-out infinite; }
+@keyframes crack-left { 50% { transform: translateX(-4px) rotate(-9deg); } }
+@keyframes crack-right { 50% { transform: translateX(4px) rotate(9deg); } }
+@keyframes crack-shards { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .crack-left, .crack-right, .crack-shards { animation: none; } }

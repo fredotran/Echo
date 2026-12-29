@@ -1,0 +1,141 @@
+import os
+
+import pytest
+
+from openjarvis.channels.voice_tasks import VoiceTaskBoard
+from openjarvis.core.events import EventBus, EventType
+
+AGENT = "agent-uuid"
+
+
+@pytest.fixture
+def bus():
+    return EventBus()
+
+
+@pytest.fixture
+def board(bus):
+    return VoiceTaskBoard(bus)
+
+
+def _start(bus, tool, agent="orchestrator", **arguments):
+    bus.publish(
+        EventType.TOOL_CALL_START,
+        {"tool": tool, "arguments": arguments, "agent": agent},
+    )
+
+
+def _end(bus, tool, agent="orchestrator", success=True, result="", **metadata):
+    bus.publish(
+        EventType.TOOL_CALL_END,
+        {
+            "tool": tool, "agent": agent, "success": success,
+            "result": result, "metadata": metadata,
+        },
+    )
+
+
+def _delegate(bus):
+    _start(bus, "managed_agent", agent="orchestrator", task="Find papers")
+    _end(bus, "managed_agent", agent_id=AGENT, agent_name="Sherlock")
+
+
+def test_conversation_and_internal_tools_are_not_tasks(bus, board):
+    board.begin("How are you?")
+    _start(bus, "think")
+    _end(bus, "think")
+    board.end()
+    _start(bus, "web_search", query="outside any voice turn")
+    assert board.snapshot() == []
+
+
+def test_web_search_lifecycle(bus, board):
+    board.begin("Search the news")
+    _start(bus, "web_search", query="news")
+    assert board.snapshot()[0]["status"] == "running"
+    _end(bus, "web_search", success=False, result="offline")
+    _start(bus, "http_request", url="https://example.com/a?token=secret")
+    _end(bus, "http_request")
+    board.end()
+    (task,) = board.snapshot()
+    assert (task["request"], task["category"]) == ("Search the news", "web")
+    assert task["status"] == "done"
+    assert [s["status"] for s in task["steps"]] == ["failed", "done"]
+    assert task["steps"][1]["detail"] == "https://example.com/a"
+
+
+def test_managed_agent_is_followed_after_the_turn(bus, board):
+    board.begin("Ask Sherlock")
+    _delegate(bus)
+    board.end()
+    assert board.snapshot()[0]["status"] == "queued"
+
+    bus.publish(EventType.AGENT_TICK_START, {"agent_id": AGENT})
+    board.begin("Something else")
+    _start(bus, "web_search", agent=AGENT, query="papers")
+    board.end()
+    (task,) = board.snapshot()
+    assert (task["status"], task["category"]) == ("running", "web")
+    assert task["steps"][0]["steps"][0]["detail"] == "papers"
+
+    _end(bus, "web_search", agent=AGENT)
+    bus.publish(EventType.AGENT_TICK_END, {"agent_id": AGENT, "result": "Found 3"})
+    (task,) = board.snapshot()
+    assert task["status"] == "done"
+    assert task["steps"][0]["label"] == "Sherlock"
+    assert task["steps"][0]["result"] == "Found 3"
+
+
+def test_tick_finishing_before_the_tool_returns_is_linked(bus, board):
+    board.begin("Ask Sherlock")
+    _start(bus, "managed_agent", task="Find papers")
+    bus.publish(EventType.AGENT_TICK_START, {"agent_id": AGENT})
+    bus.publish(EventType.AGENT_TICK_ERROR, {"agent_id": AGENT, "error": "no engine"})
+    _end(bus, "managed_agent", agent_id=AGENT, agent_name="Sherlock")
+    board.end()
+    (task,) = board.snapshot()
+    assert task["status"] == "failed"
+    assert task["steps"][0]["result"] == "no engine"
+
+
+def test_busy_agent_keeps_the_new_task_queued(bus, board):
+    bus.publish(EventType.AGENT_TICK_START, {"agent_id": AGENT})
+    board.begin("Ask Sherlock")
+    _delegate(bus)
+    board.end()
+    bus.publish(EventType.AGENT_TICK_END, {"agent_id": AGENT, "result": "older work"})
+    assert board.snapshot()[0]["status"] == "queued"
+
+
+def test_confirmation_is_visible_then_replaced_or_declined(bus, board):
+    board.begin("Launch it")
+    board.confirmation_started("Launch Devin?")
+    assert board.snapshot()[0]["status"] == "waiting"
+    board.confirmation_ended(True)
+    _start(bus, "devin_launch", task_id="t1")
+    assert [s["label"] for s in board.snapshot()[0]["steps"]] == ["devin launch"]
+    board.end()
+
+    board.begin("Launch another")
+    board.confirmation_started("Launch Devin?")
+    board.confirmation_ended(False)
+    board.end()
+    assert board.snapshot()[0]["status"] == "declined"
+
+
+def test_devin_session_state_is_read_live(bus, board, tmp_path):
+    (tmp_path / "status").write_text("running")
+    (tmp_path / "pid").write_text(str(os.getpid()))
+    board.begin("Launch it")
+    _start(bus, "devin_launch", task_id="t1")
+    _end(bus, "devin_launch", task_dir=str(tmp_path))
+    board.end()
+    assert board.snapshot()[0]["status"] == "running"
+    assert board.snapshot()[0]["category"] == "coding"
+    started = board.snapshot()[0]["updated_at"]
+    assert board.snapshot()[0]["updated_at"] == started
+    (tmp_path / "exit_code").write_text("0")
+    assert board.snapshot()[0]["status"] == "done"
+    assert board.snapshot()[0]["updated_at"] > started
+    (tmp_path / "exit_code").write_text("1")
+    assert board.snapshot()[0]["status"] == "failed"
