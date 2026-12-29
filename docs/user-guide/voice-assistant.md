@@ -363,10 +363,15 @@ id must come from Coder's report (or `devin-task status`), never guessed.
 
 Each session runs inside a transient `systemd-run --user` scope that caps
 the whole process tree (the CLI plus every tool it spawns): `CPUQuota=400%`,
-`MemoryMax=8G`, `MemorySwapMax=2G`, `IOWeight=20`, nice 10 by default —
-tunable via `DEVIN_CPU_QUOTA`, `DEVIN_MEMORY_MAX`, `DEVIN_MEMORY_SWAP_MAX`,
-`DEVIN_IO_WEIGHT`, `DEVIN_NICE`. Devin's own model calls are cloud-side, so
-these limits only constrain local load; inspect a live session with
+`MemoryMax=8G`, `MemorySwapMax=2G`, `IOWeight=20`, `TasksMax=512`, nice 10
+by default — tunable via `DEVIN_CPU_QUOTA`, `DEVIN_MEMORY_MAX`,
+`DEVIN_MEMORY_SWAP_MAX`, `DEVIN_IO_WEIGHT`, `DEVIN_NICE`, `DEVIN_TASKS_MAX`.
+`devin -p` also runs with `--sandbox` (bubblewrap isolation for its
+exec-tool processes; `DEVIN_SANDBOX=0` disables — requires `bwrap`+`socat`),
+and `devin-task start` refuses to launch when `DEVIN_MAX_RUNNING` (default
+2) sessions are already active, since each holds its own CPU/RAM budget.
+Devin's own model calls are cloud-side, so these limits only constrain
+local load; inspect a live session with
 `systemctl --user status devin-task-<id>.scope`.
 
 For end-to-end debugging, run Hydro with `jarvis --verbose hydro` — DEBUG
@@ -395,6 +400,14 @@ memory tools) is the safe default for a first deployment.
     to `confirm_tools`; to remove the prompts entirely, trim `[tools]
     enabled` instead — `enforce_tool_confirmation = false` no longer
     auto-approves on voice because the channel supplies a real callback.
+
+!!! warning "Delegated agents auto-approve gated tools"
+    With `enforce_tool_confirmation = false`, confirmation-gated tools are
+    auto-approved on background ticks — no voice callback exists there.
+    Keep dangerous tools out of managed-agent `config_json` toolsets:
+    DevinWatch monitors with `file_read` + `git_*` only. `shell_exec`
+    remains on Coder because `devin-task prepare` needs it — treat any
+    agent holding it as able to run arbitrary commands on this machine.
 
 ## Troubleshooting
 

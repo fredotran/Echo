@@ -338,6 +338,18 @@ fire at real sentence boundaries.
 
 ### Security
 
+**Devin sessions are concurrency-capped and sandboxed.** `devin-task
+start` now refuses launches beyond `DEVIN_MAX_RUNNING` (default 2)
+concurrent sessions under an `flock` — each session holds a systemd scope
+with its own CPUQuota/MemoryMax, so unbounded parallelism could recreate
+the memory pressure the caps prevent. Sessions run `devin -p --sandbox`
+(exec-tool processes isolated via bubblewrap; `DEVIN_SANDBOX=0` opts out,
+requires `bwrap`+`socat`), get `TasksMax=512` (`DEVIN_TASKS_MAX`) against
+fork bombs, and a per-task `TMPDIR` since user scopes reject `PrivateTmp`.
+DevinWatch lost `shell_exec` from its toolset — monitoring only needs
+`file_read` and `git_*`, and background ticks auto-approve
+confirmation-gated tools when `enforce_tool_confirmation = false`.
+
 **WebSocket API keys no longer appear in request URLs.** Browser clients now
 send a marked, base64url-encoded credential through
 `Sec-WebSocket-Protocol`; programmatic clients can continue to use an
