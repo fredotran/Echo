@@ -49,6 +49,19 @@ runner POSTs the outcome the moment a Devin session exits, and the new
 `devin-task watch` loop announces what the runner missed (crashed sessions,
 tasks finished while Hydro was down) with file-stats polling only.
 
+**Self-echo trigger suppression.** Hydro no longer shuts down or interrupts
+itself when its own voice mentions a trigger phrase — reading the
+documentation aloud, quoting the user, or speaking verbatim announcements
+that contain "hydro out" or the barge-in phrase. Since the assistant knows
+exactly what it is saying, every spoken item is remembered from the moment
+it hits the speakers until `echo_memory_seconds` (6 s) after playback ends,
+and a barge-in or exit match is refused when the phrase appears verbatim in
+that memory (`self_echo_suppression`, on by default). Utterances that are
+entirely a contiguous echo slice — a phantom turn opened by the echo tail
+after playback — are dropped before reaching the agent, so Hydro also stops
+answering its own voice. The accepted trade-off: repeating a trigger within
+a few seconds of the assistant saying it is ignored once.
+
 **Hydro speaks replies sentence by sentence as they stream.** Voice turns no
 longer wait for the full generation before the first TTS chunk: the engine
 streams tokens through a sync `stream_full` bridge, completed sentences are

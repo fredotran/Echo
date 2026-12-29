@@ -133,6 +133,11 @@ barge_in_timeout_seconds = 2.0  # max wait for your answer after the ack
 sentence_pause_ms = 0       # pause between spoken sentences ("?"/"…" take 2x)
 post_playback_gate_seconds = 0.4  # mic muted this long after speech ends —
                             # raise on loud speakers, lower for headphones
+self_echo_suppression = true   # refuse trigger matches that appear verbatim
+                            # in what Hydro itself just spoke — reading a doc
+                            # or announcement aloud no longer self-interrupts
+echo_memory_seconds = 6.0     # how long spoken text counts as echo after
+                            # playback ends (must cover STT lag)
 llm_warm = true             # preload the chat LLM while idle, keep it resident
 llm_keep_alive = "30m"      # Ollama unload delay; "-1" = never unload
 announce_port = 8377        # localhost HTTP endpoint that speaks POSTed text
@@ -251,6 +256,18 @@ text channels.
   covers the spoken barge-in acknowledgement: after "Yes, sir?" the mic
   stays muted for `post_playback_gate_seconds` so the ack itself cannot be
   transcribed into your follow-up command.
+- **Echo-aware triggers.** Timing gates cannot cover one case: the barge-in
+  listener *deliberately* transcribes playback audio, so a reply that merely
+  mentions a trigger — reading this document aloud, quoting you, announcing
+  verbatim text — transcribes back into an exact match. Since Hydro knows
+  exactly what it is saying, every spoken sentence is remembered for
+  `echo_memory_seconds` after playback, and a barge-in or exit match is
+  refused when the phrase appears verbatim in that memory
+  (`self_echo_suppression`). Whole utterances that are nothing but a
+  contiguous echo slice (a phantom turn opened by the echo tail) are dropped
+  before they reach the agent. The accepted trade-off: if you repeat a
+  trigger within a few seconds of Hydro saying it, it is ignored once — say
+  it again. Set `self_echo_suppression = false` to restore naive matching.
 - **Interrupting (barge-in).** Two trigger modes, selected by
   `barge_in_phrase`:
   - *Wake word (default, `barge_in_phrase = ""`)* — say the assistant's name
