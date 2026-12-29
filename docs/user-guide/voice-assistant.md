@@ -334,7 +334,7 @@ roster:
 | Sherlock | `deep_research` | Deep research over the knowledge base, with citations |
 | Wolf | `monitor_operative` | Standing research monitor on assigned topics |
 | Coder | `monitor_operative` | Turns coding requests into Devin CLI session briefs (`devin-task prepare`) |
-| DevinWatch | `monitor_operative` | Watches `~/Code/.devin-tasks/` and reports session outcomes |
+| DevinWatch | `monitor_operative` | Watches `~/.openjarvis/devin-tasks/` and reports session outcomes |
 | Morning | `morning_digest` | On-demand daily briefing (same sources as `[digest]`) |
 
 Example voice requests: *"ask Sherlock to research X"*, *"what is Wolf's
@@ -366,10 +366,13 @@ the whole process tree (the CLI plus every tool it spawns): `CPUQuota=400%`,
 `MemoryMax=8G`, `MemorySwapMax=2G`, `IOWeight=20`, `TasksMax=512`, nice 10
 by default — tunable via `DEVIN_CPU_QUOTA`, `DEVIN_MEMORY_MAX`,
 `DEVIN_MEMORY_SWAP_MAX`, `DEVIN_IO_WEIGHT`, `DEVIN_NICE`, `DEVIN_TASKS_MAX`.
-`devin -p` also runs with `--sandbox` (bubblewrap isolation for its
-exec-tool processes; `DEVIN_SANDBOX=0` disables — requires `bwrap`+`socat`),
-and `devin-task start` refuses to launch when `DEVIN_MAX_RUNNING` (default
+`devin-task start` refuses to launch when `DEVIN_MAX_RUNNING` (default
 2) sessions are already active, since each holds its own CPU/RAM budget.
+`DEVIN_SANDBOX=1` can pass `--sandbox` (bubblewrap) to `devin -p`, but it
+is disabled by default: it silently forces autonomous permission mode —
+so confirmable tools like file writes get rejected — and its bwrap
+network setup failed loopback init on this host (`Failed RTM_NEWADDR`),
+killing all exec calls.
 Devin's own model calls are cloud-side, so these limits only constrain
 local load; inspect a live session with
 `systemctl --user status devin-task-<id>.scope`.

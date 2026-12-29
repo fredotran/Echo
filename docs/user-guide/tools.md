@@ -191,6 +191,7 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 | **Weather** | `get_weather` | Dynamic current conditions and forecast via OpenWeatherMap |
 | **Finance** | `fx_macro_data` | Official macro releases, release calendars and FX rates via FXMacroData |
 | **File I/O** | `file_read` | Read file contents with safety validations |
+| **File I/O** | `file_list` | Bounded directory listing (names only) scoped to `allowed_dirs` |
 | **HTTP** | `http_request` | Make HTTP requests with SSRF protection |
 | **Memory** | `retrieval` | Search the memory backend for relevant context |
 | **Memory** | `memory_store` | Store content in the memory backend |
@@ -209,6 +210,7 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 | **Integration** | `mcp_adapter` | Bridge to external MCP tool servers (see [External MCP Servers](mcp-external-servers.md)) |
 | **Agents** | `managed_agent` | Delegate a task to a managed agent (`run`) or report its state and findings (`status`) — see [Voice Assistant](voice-assistant.md#delegating-to-managed-agents) |
 | **Agents** | `devin_launch` | Launch a prepared Devin CLI coding session (bypass permissions) — confirmation-gated, see [Voice Assistant](voice-assistant.md#delegating-to-managed-agents) |
+| **Agents** | `devin_task` | Prepare/inspect Devin tasks (`prepare`, `status`, `list`, `tail`) — can never start a session |
 
 ---
 

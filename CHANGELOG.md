@@ -30,7 +30,7 @@ confirmation callback and on delegated ticks.
 **Devin CLI delegation pipeline.** A new `devin_launch` tool starts prepared
 Devin coding sessions (`devin -p --permission-mode dangerous`) from a task
 id staged by `devin-task prepare` — typically produced by the Coder managed
-agent, with DevinWatch polling `~/Code/.devin-tasks/` for outcomes. The tool
+agent, with DevinWatch polling `~/.openjarvis/devin-tasks/` for outcomes. The tool
 sets `requires_confirmation` and is meant to sit in
 `[security] confirm_tools`, so only an interactive voice/TTY turn can launch
 bypass-mode sessions while background ticks fail closed. It refuses task ids
@@ -338,14 +338,25 @@ fire at real sentence boundaries.
 
 ### Security
 
-**Devin sessions are concurrency-capped and sandboxed.** `devin-task
+**Coder prepares Devin tasks without a shell.** Two new tools let managed
+agents drop `shell_exec` entirely: `devin_task` wraps the non-destructive
+`devin-task` subcommands (`prepare`, `status`, `list`, `tail` — it has no
+code path that can start a session; that stays exclusive to the
+confirmation-gated `devin_launch`), and `file_list` provides a bounded,
+`allowed_dirs`-scoped directory listing so repo exploration no longer
+needs `ls`/`find`. `devin_task` requires `file:write`; `file_list`
+requires `file:read`.
+
+**Devin sessions are concurrency-capped.** `devin-task
 start` now refuses launches beyond `DEVIN_MAX_RUNNING` (default 2)
 concurrent sessions under an `flock` — each session holds a systemd scope
 with its own CPUQuota/MemoryMax, so unbounded parallelism could recreate
-the memory pressure the caps prevent. Sessions run `devin -p --sandbox`
-(exec-tool processes isolated via bubblewrap; `DEVIN_SANDBOX=0` opts out,
-requires `bwrap`+`socat`), get `TasksMax=512` (`DEVIN_TASKS_MAX`) against
-fork bombs, and a per-task `TMPDIR` since user scopes reject `PrivateTmp`.
+the memory pressure the caps prevent. Sessions get `TasksMax=512`
+(`DEVIN_TASKS_MAX`) against fork bombs, and a per-task `TMPDIR` since
+user scopes reject `PrivateTmp`. `DEVIN_SANDBOX=1` can opt sessions into
+`devin -p --sandbox`, but it stays off by default: on a real task it
+forced autonomous permission mode (confirmable writes rejected) and its
+bwrap loopback setup failed (`Failed RTM_NEWADDR`), breaking exec.
 DevinWatch lost `shell_exec` from its toolset — monitoring only needs
 `file_read` and `git_*`, and background ticks auto-approve
 confirmation-gated tools when `enforce_tool_confirmation = false`.
