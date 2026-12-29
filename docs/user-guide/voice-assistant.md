@@ -389,7 +389,10 @@ the whole process tree (the CLI plus every tool it spawns): `CPUQuota=400%`,
 by default — tunable via `DEVIN_CPU_QUOTA`, `DEVIN_MEMORY_MAX`,
 `DEVIN_MEMORY_SWAP_MAX`, `DEVIN_IO_WEIGHT`, `DEVIN_NICE`, `DEVIN_TASKS_MAX`.
 `devin-task start` refuses to launch when `DEVIN_MAX_RUNNING` (default
-2) sessions are already active, since each holds its own CPU/RAM budget.
+2) sessions are already active, since each holds its own CPU/RAM budget,
+and also when another session already runs on the same repo
+(`DEVIN_MAX_PER_REPO`, default 1) — two sessions share one GitButler
+workspace, so their rebases would interleave.
 `DEVIN_SANDBOX=1` can pass `--sandbox` (bubblewrap) to `devin -p`, but it
 is disabled by default: it silently forces autonomous permission mode —
 so confirmable tools like file writes get rejected — and its bwrap
@@ -398,6 +401,38 @@ killing all exec calls.
 Devin's own model calls are cloud-side, so these limits only constrain
 local load; inspect a live session with
 `systemctl --user status devin-task-<id>.scope`.
+
+#### Worktree isolation and the guard hook
+
+A dangerous-mode session never runs in your main checkout. `devin-task
+start` creates a **GitButler linked worktree** on a dedicated branch
+`devin/<id>` (`but worktree new`) and the session `cd`s there instead:
+
+- Your uncommitted work (and other agents') in the main checkout is
+  structurally invisible to the session — it cannot be swept into a
+  commit, discarded, or overwritten.
+- `but commit -b` is *refused* inside a linked worktree, so commits
+  mechanically land on `devin/<id>` — no branch-targeting mistakes.
+- Concurrent sessions live in disjoint directories and cannot collide.
+- Cleanup is a forcing function: `devin-task collect <id>` shows the
+  branch's commits and any uncommitted residue, then runs
+  `but worktree remove` — which itself *refuses* while residue exists,
+  so leftover work surfaces instead of vanishing. The `devin/<id>`
+  branch is kept for you to review, merge, or delete.
+
+The runner exports `DEVIN_TASK_ID` and `DEVIN_TASK_WORKTREE` into the
+session environment, which activates the **`devin-task-guard` PreToolUse
+hook** (registered in `~/.config/devin/config.json`). The hook is a
+pass-through for interactive sessions — it only bites delegated ones,
+blocking pushes (including `gh pr create`), plain-git writes
+(`git commit`/`add`/`reset`/`checkout`…), destructive GitButler commands
+(`discard`, `unapply`, `worktree remove`…), and file writes outside the
+worktree. Every decision is logged to `<task>/guard.log`. A guardrails
+block restating these rules is injected into each brief at `prepare`
+time — *before* hashing — so the sha256 you confirm at launch covers it.
+After a session ends, `devin-task verify <id>` compares the refs snapshot
+taken at launch against the current state and flags any branch outside
+`devin/<id>` that was deleted, moved, or unexpectedly created.
 
 For end-to-end debugging, run Hydro with `jarvis --verbose hydro` — DEBUG
 logs (tool dispatch, `devin_launch` gate decisions, managed-agent tick

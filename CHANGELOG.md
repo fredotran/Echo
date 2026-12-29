@@ -37,6 +37,23 @@ bypass-mode sessions while background ticks fail closed. It refuses task ids
 that are unknown, malformed, or no longer in `prepared` state, and speaks a
 custom confirmation prompt naming the target repo.
 
+**Delegated-session hardening.** Dangerous-mode Devin sessions no longer run
+in the main checkout: `devin-task start` creates a GitButler linked worktree
+on a dedicated `devin/<id>` branch, so the user's and other agents'
+uncommitted work is structurally out of reach and commits mechanically land
+on the task branch (`but commit -b` is refused inside worktrees). The session
+environment carries `DEVIN_TASK_ID`/`DEVIN_TASK_WORKTREE`, which activates
+the `devin-task-guard` PreToolUse hook — it blocks pushes, plain-git writes,
+destructive GitButler commands and out-of-worktree file writes for delegated
+sessions only (interactive sessions unaffected) and logs every decision to
+`<task>/guard.log`. Briefs get a mandatory guardrails block injected at
+`prepare` time, covered by the sha256 the user confirms at launch. New
+wrapper controls: a per-repo concurrency cap (`DEVIN_MAX_PER_REPO`), refs
+snapshots at launch with `devin-task verify <id>` to detect any branch
+moved or deleted outside the task's own, and `devin-task collect <id>` which
+removes the worktree only after surfacing uncommitted residue
+(`but worktree remove` refuses to drop it silently).
+
 **Proactive voice announcements.** `jarvis hydro` now serves a localhost-only
 HTTP endpoint (`announce_port`, default 8377) that speaks POSTed text
 verbatim through TTS — no LLM round-trip: scripts, timers and task watchers
