@@ -97,6 +97,14 @@ _GREETING_PHRASES = (
     "Sir, I'm ready. What do you need?",
     "Greetings, sir. Ready when you are — what can I do for you?",
     "Hello Sir. What may I do for you today?",
+    "Yes, sir. How may I be of use?",
+    "You rang, sir? What can I do for you?",
+    "Ah, sir. Splendid timing — what do you need?",
+    "Listening, sir. What shall we do?",
+    "At once, sir. What's the matter?",
+    "Good day. What may I sort out for you, sir?",
+    "Sir. Always a pleasure — what can I do for you?",
+    "Ready and listening, sir. What's the task?",
 )
 
 # Exit reply (``exit_phrase`` trigger): one of these farewells is picked at
@@ -110,6 +118,14 @@ _FAREWELL_PHRASES = (
     "Until next time, sir.",
     "Goodbye for now.",
     "That is all. Have a pleasant day.",
+    "Very good, sir. I'll be about my duties.",
+    "Cheerio, sir. Do call if anything comes up.",
+    "Right then. I'll keep the house in order.",
+    "Farewell, sir. Mind how you go.",
+    "As you wish. I'll be here.",
+    "Splendid. Until you need me again.",
+    "I'll take my leave, sir. Goodbye.",
+    "So be it. You know where to find me.",
 )
 
 # Barge-in acknowledgement: one of these is picked at random when
