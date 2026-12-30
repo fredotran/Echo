@@ -34,9 +34,17 @@ export function useOverlayWindow() {
     void run('move', () => getCurrentWindow().startDragging());
   };
 
+  const startResize = (event: MouseEvent<HTMLElement>) => {
+    if (!isTauri() || event.button !== 0 || event.buttons !== 1) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void run('resize', () => getCurrentWindow().startResizeDragging('SouthEast'));
+  };
+
   return {
     windowError,
     startDrag,
+    startResize,
     minimize: () => run('minimize', () => getCurrentWindow().minimize()),
     close: () => run('close', () => invoke('close_overlay')),
     toggle: (label: 'debug' | 'tasks') => run('toggle', () => invoke('toggle_overlay', { label })),

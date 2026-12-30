@@ -23,7 +23,7 @@ describe('voice overlay', () => {
       ['muted', 'muted'], ['error', 'error'],
     ] as const) {
       const markup = renderToStaticMarkup(<VoiceOverlay status={{ ...snapshot, state }} />);
-      expect(markup).toContain(`voice-card voice-${state}`);
+      expect(markup).toContain(`voice-card tier-compact voice-${state}`);
       expect(markup).toContain(`visual-${visual}"`);
     }
   });
@@ -62,6 +62,45 @@ describe('voice overlay', () => {
     expect(markup).toContain(name);
     expect(markup).not.toContain(transcript);
     expect(markup).toContain('aria-label="Voice status"');
+    expect(markup).toContain('class="voice-copy" aria-live="polite" aria-atomic="true"');
     expect(markup).toContain('class="voice-brand" tabindex="0"');
+  });
+
+  it('progressively exposes non-sensitive information across the four tiers', () => {
+    const compact = renderToStaticMarkup(<VoiceOverlay status={snapshot} tier="compact" />);
+    expect(compact).toContain('tier-compact');
+    expect(compact).not.toContain('voice-insights');
+
+    const comfort = renderToStaticMarkup(<VoiceOverlay status={snapshot} tier="comfort" />);
+    expect(comfort).toContain('tier-comfort');
+    expect(comfort).toContain('aria-label="Voice telemetry"');
+    expect(comfort).toContain('60%');
+    expect(comfort).toContain('20%');
+    expect(comfort).not.toContain('voice-quick-actions');
+
+    const wide = renderToStaticMarkup(<VoiceOverlay status={snapshot} tier="wide" />);
+    expect(wide).toContain('tier-wide');
+    expect(wide).toContain('voice-quick-actions');
+    expect(wide).toContain('Channel');
+    expect(wide).toContain('connected');
+    expect(wide).toContain('Session');
+    expect(wide).toContain('active');
+    expect(wide).toContain('Uptime');
+    expect(wide).toContain('2s');
+
+    const immersive = renderToStaticMarkup(<VoiceOverlay status={snapshot} tier="immersive" />);
+    expect(immersive).toContain('tier-immersive');
+    expect(immersive).toContain('Conversation text stays in the separate transcript panel.');
+    for (const markup of [compact, comfort, wide, immersive]) {
+      expect(markup).not.toContain('Bonjour');
+      expect(markup).not.toContain('Salut');
+    }
+  });
+
+  it('exposes a visible resize handle', () => {
+    const markup = renderToStaticMarkup(<VoiceOverlay status={snapshot} />);
+    expect(markup).toContain('aria-label="Resize overlay"');
+    expect(markup).toContain('Drag to resize');
+    expect(markup).toContain('voice-resize-handle');
   });
 });
