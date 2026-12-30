@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
+import contextvars
 import json
 import logging
 import queue
@@ -53,7 +54,9 @@ class _BoundedToolRunner:
         self._ensure_started()
         future: concurrent.futures.Future[ToolResult] = concurrent.futures.Future()
         try:
-            self._queue.put_nowait((future, function, params))
+            self._queue.put_nowait(
+                (future, function, params, contextvars.copy_context())
+            )
         except queue.Full:
             return None
         return future
@@ -79,11 +82,11 @@ class _BoundedToolRunner:
             try:
                 if item is _STOP_WORKER:
                     return
-                future, function, params = item
+                future, function, params, context = item
                 if not future.set_running_or_notify_cancel():
                     continue
                 try:
-                    future.set_result(function(**params))
+                    future.set_result(context.run(function, **params))
                 except BaseException as exc:  # propagate tool failures to caller
                     future.set_exception(exc)
             finally:
@@ -101,7 +104,7 @@ class _BoundedToolRunner:
                 except queue.Empty:
                     break
                 if item is not _STOP_WORKER:
-                    future, _, _ = item
+                    future, _, _, _ = item
                     future.cancel()
                 self._queue.task_done()
             for _ in self._threads:
@@ -244,6 +247,8 @@ class ToolExecutor:
         self._agent_id = agent_id
         self._boundary_guard = boundary_guard
         self._rate_limiter = rate_limiter
+        self._timed_out_lock = threading.Lock()
+        self._timed_out_futures: set[concurrent.futures.Future[ToolResult]] = set()
         # Running taint accumulated across this executor's tool calls. Data
         # detected as PII/secret in one tool's output taints every later call,
         # so a sink-policy violation (e.g. secret -> http_request) is caught
@@ -264,6 +269,15 @@ class ToolExecutor:
             self._injection_scanner: Any = InjectionScanner()
         except Exception:
             self._injection_scanner = None
+
+    def wait_for_timed_out_tools(self) -> None:
+        """Wait for timed-out calls that could not be cancelled."""
+        while True:
+            with self._timed_out_lock:
+                pending = tuple(self._timed_out_futures)
+            if not pending:
+                return
+            concurrent.futures.wait(pending)
 
     def begin_session(self, content: List[str] | None = None) -> None:
         """Reset taint for one conversation and seed it from its history."""
@@ -432,8 +446,39 @@ class ToolExecutor:
         # Confirmation check for sensitive tools — the hard-coded
         # ToolSpec.requires_confirmation set plus any operator-listed names
         # from [security] confirm_tools.
-        if tool.spec.requires_confirmation or tool_call.name in self._confirm_tools:
-            listed = tool_call.name in self._confirm_tools
+        from openjarvis.core.request_context import coder_execution, voice_turn
+
+        if coder_execution.get() is not None and getattr(tool, "tool_id", "") in (
+            "shell_exec", "docker_shell_exec",
+        ):
+            return ToolResult(
+                tool_name=tool_call.name,
+                content=(
+                    "Shell execution is unavailable in queued Coder work; "
+                    "use devin_task to prepare a linked Devin task."
+                ),
+                success=False,
+            )
+
+        voice_agent_mutation = (
+            voice_turn.get() is not None
+            and tool_call.name == "managed_agent"
+        )
+        if voice_agent_mutation:
+            check_voice_confirmation = getattr(
+                tool, "requires_voice_confirmation", None
+            )
+            voice_agent_mutation = (
+                check_voice_confirmation(**params)
+                if callable(check_voice_confirmation)
+                else True
+            )
+        if (
+            tool.spec.requires_confirmation
+            or tool_call.name in self._confirm_tools
+            or voice_agent_mutation
+        ):
+            listed = tool_call.name in self._confirm_tools or voice_agent_mutation
             cb = self._confirm_callback
             # A silent auto-approve (enforce_tool_confirmation=false fallback)
             # satisfies natively-gated tools but never confirm_tools entries —
@@ -494,7 +539,18 @@ class ToolExecutor:
         timeout = tool.spec.timeout_seconds or self._default_timeout
         # perf_counter: time.time() is ~16 ms on Windows; fast tools read as 0 s.
         t0 = time.perf_counter()
-        future = _TOOL_RUNNER.submit(tool.execute, **params)
+        from openjarvis.core.request_context import (
+            tool_call_id,
+            voice_managed_action_confirmed,
+        )
+
+        token = tool_call_id.set(tool_call.id)
+        confirmation_token = voice_managed_action_confirmed.set(voice_agent_mutation)
+        try:
+            future = _TOOL_RUNNER.submit(tool.execute, **params)
+        finally:
+            voice_managed_action_confirmed.reset(confirmation_token)
+            tool_call_id.reset(token)
         try:
             if future is None:
                 result = ToolResult(
@@ -511,7 +567,15 @@ class ToolExecutor:
             # This succeeds for queued work. Python cannot stop an already-running
             # function, but the bounded daemon runner prevents it from spawning an
             # unbounded number of workers or delaying interpreter shutdown.
-            future.cancel()
+            if not future.cancel() and not future.done():
+                with self._timed_out_lock:
+                    self._timed_out_futures.add(future)
+
+                def _forget(done: concurrent.futures.Future[ToolResult]) -> None:
+                    with self._timed_out_lock:
+                        self._timed_out_futures.discard(done)
+
+                future.add_done_callback(_forget)
             if self._bus:
                 self._bus.publish(
                     EventType.TOOL_TIMEOUT,

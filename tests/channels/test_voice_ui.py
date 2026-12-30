@@ -73,3 +73,51 @@ def test_discovery_file_owned_by_another_process_is_preserved(tmp_path):
     state_file.write_text(json.dumps({"pid": os.getpid() + 1}))
     VoiceStatusServer(None, 8010, state_file).stop()
     assert state_file.exists()
+
+
+def test_coder_actions_require_private_token_and_trusted_origin(tmp_path):
+    class Channel:
+        calls = []
+
+        def coder_task_action(self, task_id, action):
+            self.calls.append((task_id, action))
+            return {"accepted": True}
+
+    channel = Channel()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = VoiceStatusServer(channel, port, tmp_path / "hydro-ui.json")
+    assert server.start()
+    try:
+        assert server.token_file.stat().st_mode & 0o777 == 0o600
+        token = server.token_file.read_text()
+        url = f"http://127.0.0.1:{server.port}/voice/coder-tasks"
+        task_id = "a" * 32
+        data = json.dumps({"action": "cancel", "task_id": task_id}).encode()
+
+        def request(origin, credential):
+            return Request(
+                url, data=data, method="POST",
+                headers={"Origin": origin, "Authorization": f"Bearer {credential}"},
+            )
+
+        for origin, credential in [
+            ("https://example.com", token),
+            ("http://tauri.localhost", "wrong"),
+            ("http://localhost:5173", token),
+        ]:
+            with pytest.raises(HTTPError) as error:
+                urlopen(request(origin, credential), timeout=2)
+            assert error.value.code == 403
+        assert channel.calls == []
+        with urlopen(request("http://tauri.localhost", token), timeout=2) as response:
+            assert json.load(response) == {"accepted": True}
+        assert channel.calls == [(task_id, "cancel")]
+        data = json.dumps({"action": "resolve", "task_id": task_id}).encode()
+        with urlopen(request("http://tauri.localhost", token), timeout=2) as response:
+            assert json.load(response) == {"accepted": True}
+        assert channel.calls[-1] == (task_id, "resolve")
+    finally:
+        server.stop()
+    assert not server.token_file.exists()

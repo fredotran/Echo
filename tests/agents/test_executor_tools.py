@@ -10,6 +10,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from openjarvis.agents._stubs import AgentResult
+from openjarvis.agents.coder_queue import CoderQueue
+from openjarvis.agents.errors import AgentTickCancelled
 from openjarvis.agents.executor import AgentExecutor
 from openjarvis.agents.manager import AgentManager
 from openjarvis.agents.tool_resolver import ResolvedAgentTools
@@ -21,6 +23,54 @@ from openjarvis.core.types import Role, ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 from tests.agents.fake_engine import FakeEngine
 from tests.agents.scenario_harness import FakeSystem
+
+
+def test_coder_tick_uses_only_claimed_task_without_consuming_other_messages(tmp_path):
+    _register_agent()
+    engine = FakeEngine([{"content": "Finished"}])
+    manager = AgentManager(str(tmp_path / "agents.db"))
+    queue = CoderQueue(str(tmp_path / "agents.db"))
+    agent = manager.create_agent("Coder", config={"model": "test-model"})
+    manager.send_message(agent["id"], "Separate instruction")
+    task = queue.enqueue(agent["id"], "Specific task")
+    claim = queue.claim_next(agent["id"])
+    executor = AgentExecutor(manager, EventBus(), system=FakeSystem(engine=engine))
+    try:
+        result, error = executor.execute_coder_task(claim, lambda: False)
+        assert error is None
+        assert result.content == "Finished"
+        assert len(manager.get_pending_messages(agent["id"])) == 1
+        assert any(
+            "Specific task" in str(message.content)
+            and "Separate instruction" not in str(message.content)
+            for message in engine.last_messages
+        )
+        queue.finish(task["id"], claim["claim_token"], "completed")
+    finally:
+        queue.close()
+        manager.close()
+
+
+def test_cancelled_coder_tick_is_not_retried_or_recorded_as_error(tmp_path):
+    _register_agent()
+    engine = FakeEngine([{"content": "unused"}])
+    manager = AgentManager(str(tmp_path / "agents.db"))
+    queue = CoderQueue(str(tmp_path / "agents.db"))
+    agent = manager.create_agent("Coder", config={"model": "test-model"})
+    task = queue.enqueue(agent["id"], "Work")
+    claim = queue.claim_next(agent["id"])
+    executor = AgentExecutor(manager, EventBus(), system=FakeSystem(engine=engine))
+    try:
+        queue.request_cancel(task["id"])
+        result, error = executor.execute_coder_task(claim, lambda: True)
+        assert result is None
+        assert isinstance(error, AgentTickCancelled)
+        assert engine.call_count == 0
+        assert manager.get_agent(agent["id"])["status"] == "idle"
+        queue.finish(task["id"], claim["claim_token"], "cancelled")
+    finally:
+        queue.close()
+        manager.close()
 
 
 class _CapturingToolAgent:

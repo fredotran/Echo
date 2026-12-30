@@ -61,6 +61,8 @@ class VoiceTaskBoard:
         self._ticks: deque = deque(maxlen=_MAX_TASKS)
         self._current: Optional[dict] = None
         self._next_id = 1
+        self._coder_dispatcher: Any = None
+        self._coder_manager: Any = None
         if bus is not None:
             bus.subscribe(EventType.TOOL_CALL_START, self._on_tool_start)
             bus.subscribe(EventType.TOOL_CALL_END, self._on_tool_end)
@@ -160,6 +162,8 @@ class VoiceTaskBoard:
                 return
             step["status"] = "done"
             if tool == "managed_agent" and metadata.get("agent_id"):
+                if metadata.get("coder_task_id"):
+                    owner["coder_task_id"] = metadata["coder_task_id"]
                 step["agent_id"] = metadata["agent_id"]
                 step["label"] = str(metadata.get("agent_name") or step["label"])
                 # A fast tick may already have started, or even finished.
@@ -206,10 +210,84 @@ class VoiceTaskBoard:
 
     # -- snapshot --------------------------------------------------------------
 
+    def configure_coder(self, dispatcher: Any, manager: Any) -> None:
+        self._coder_dispatcher = dispatcher
+        self._coder_manager = manager
+
+    def _coder_agent_id(self) -> str | None:
+        if self._coder_manager is None:
+            return None
+        matches = [
+            agent["id"]
+            for agent in self._coder_manager.list_agents()
+            if str(agent.get("name", "")).casefold() == "coder"
+        ]
+        if len(matches) > 1:
+            raise ValueError("Multiple Coder agents are configured")
+        return matches[0] if matches else None
+
+    def coder_action(self, task_id: str, action: str) -> dict:
+        if action not in ("cancel", "delete", "resolve"):
+            raise ValueError("Unknown task action")
+        agent_id = self._coder_agent_id()
+        if not agent_id or self._coder_dispatcher is None:
+            raise ValueError("Coder task management is unavailable")
+        task = self._coder_dispatcher.queue.get(task_id)
+        if task is None or task["agent_id"] != agent_id or task["deleted_at"]:
+            raise ValueError("Coder task not found")
+        if action == "resolve":
+            self._coder_dispatcher.resolve(task_id)
+        else:
+            self._coder_dispatcher.cancel(task_id, delete=action == "delete")
+        return {"accepted": True}
+
     def snapshot(self) -> list[dict]:
         """Return tasks, most recent first, as JSON-serializable data."""
         with self._lock:
-            return [self._task_view(task) for task in reversed(self._tasks)]
+            current = [
+                self._task_view(task)
+                for task in reversed(self._tasks)
+                if not (
+                    task.get("coder_task_id")
+                    and all(step["tool"] == "managed_agent" for step in task["steps"])
+                )
+            ]
+        agent_id = self._coder_agent_id()
+        if agent_id and self._coder_dispatcher is not None:
+            current.extend(
+                self._coder_task_view(task)
+                for task in self._coder_dispatcher.queue.list(agent_id)
+            )
+        return sorted(current, key=lambda task: task["started_at"], reverse=True)
+
+    @staticmethod
+    def _coder_task_view(task: dict) -> dict:
+        from openjarvis.agents.coder_queue import coder_task_status
+
+        status, detail = coder_task_status(task)
+        status = {
+            "completed": "done",
+        }.get(status, status)
+        return {
+            "id": task["id"],
+            "coder_task_id": task["id"],
+            "coder_has_devin": bool(task["devin_task_id"]),
+            "coder_recoverable": (
+                task["status"] == "interrupted" or bool(task["devin_launch_uncertain"])
+            ),
+            "request": task["description"],
+            "category": "coding",
+            "status": status,
+            "started_at": task["created_at"],
+            "updated_at": task["updated_at"],
+            "steps": [{
+                "label": "Coder",
+                "detail": detail,
+                "status": status,
+                "result": task["result"],
+                "steps": [],
+            }],
+        }
 
     def _task_view(self, task: dict) -> dict:
         steps = [self._step_view(step) for step in task["steps"]]

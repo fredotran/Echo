@@ -329,12 +329,20 @@ class AgentManager:
                 agent["status"] == "running"
                 and (agent.get("updated_at") or 0) <= stale_before
             )
-            cursor = self._conn.execute(
-                "UPDATE managed_agents SET status = 'running', "
-                "updated_at = ? WHERE id = ? AND "
-                "(status != 'running' OR updated_at <= ?)",
-                (now, agent_id, stale_before),
-            )
+            try:
+                cursor = self._conn.execute(
+                    "UPDATE managed_agents SET status = 'running', "
+                    "updated_at = ? WHERE id = ? AND "
+                    "(status != 'running' OR updated_at <= ?)",
+                    (now, agent_id, stale_before),
+                )
+            except sqlite3.IntegrityError as exc:
+                self._conn.rollback()
+                if str(exc) == "Coder task already owns the agent":
+                    raise ValueError(
+                        f"Agent {agent_id} is already executing a Coder task"
+                    ) from exc
+                raise
             self._conn.commit()
             if cursor.rowcount:
                 if was_stale:

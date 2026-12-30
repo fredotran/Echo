@@ -10,6 +10,10 @@
 .task-category { color: #c9b8f5; font-weight: 600; }
 .task-meta time { margin-left: auto; color: #8caabc; font-variant-numeric: tabular-nums; }
 .task h2 { margin: 3px 0 6px; color: #edf9ff; font-size: 13px; font-weight: 600; line-height: 1.4; }
+.task-controls { display: flex; gap: 6px; margin: 4px 0; }
+.task-controls button { border: 1px solid #9bc0cf66; border-radius: 4px; background: transparent; color: #d3e6ef; cursor: pointer; font-size: 11px; }
+.task-controls button:disabled { opacity: .5; cursor: default; }
+.task-controls button:focus-visible { outline: 1px solid var(--accent); }
 .task-action { display: flex; gap: 8px; margin: 3px 0; color: #a3bdcc; font-size: 12px; line-height: 1.4; }
 .task-action > span:last-child { min-width: 0; }
 .task-action b { color: #d3e6ef; font-weight: 600; }
@@ -17,6 +21,10 @@
 .task-dot { flex: none; width: 7px; height: 7px; margin-top: 5px; border: 1px solid currentColor; border-radius: 50%; }
 .task-dot.task-done, .task-dot.task-failed, .task-dot.task-running { background: currentColor; }
 .task-running { color: #6fe0f2; }
+.task-cancel_requested { color: #ffd38a; }
+.task-prepared { color: #c9b8f5; }
+.task-cancelled { color: #9fb2be; }
+.task-interrupted { color: #ff9f9f; }
 .task-waiting { color: #ffd38a; }
 .task-queued, .task-declined { color: #9fb2be; }
 .task-done { color: #8be3b4; }

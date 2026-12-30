@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -225,6 +226,13 @@ class JarvisSystem:
             )
 
         _system = self  # capture for closure
+        configure_coder = getattr(channel_bridge, "configure_coder_tasks", None)
+        if callable(configure_coder) and self.agent_manager is not None:
+            for tool in self.tools:
+                dispatcher = getattr(tool, "_coder_dispatcher", None)
+                if dispatcher is not None:
+                    configure_coder(dispatcher, self.agent_manager)
+                    break
 
         def _on_channel_message(cm) -> None:
             session_key = f"{cm.channel}:{cm.conversation_id}"
@@ -253,6 +261,13 @@ class JarvisSystem:
 
             reply = ""
             streamed_audio = False
+            from openjarvis.core.request_context import VoiceTurn, voice_turn
+
+            turn_token = voice_turn.set(
+                VoiceTurn(message_id=getattr(cm, "message_id", "") or uuid.uuid4().hex)
+                if cm.channel == "voice"
+                else None
+            )
             try:
                 if _system.agent_name and _system.agent_name != "none":
                     result = _system.ask(
@@ -278,6 +293,8 @@ class JarvisSystem:
             except Exception:
                 logger.exception("Channel message handler error")
                 reply = "Sorry, I encountered an error processing your message."
+            finally:
+                voice_turn.reset(turn_token)
 
             try:
                 _system.session_store.save_message(
@@ -328,6 +345,11 @@ class JarvisSystem:
 
     def close(self) -> None:
         """Release resources."""
+        for tool in self.tools:
+            if getattr(tool, "tool_id", None) == "managed_agent":
+                close = getattr(tool, "close", None)
+                if callable(close):
+                    close()
         if self.scheduler and hasattr(self.scheduler, "stop"):
             self.scheduler.stop()
         for resource in (

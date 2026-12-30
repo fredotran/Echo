@@ -797,6 +797,12 @@ class VoiceChannel(BaseChannel):
         """Return the UI snapshot plus the work started by voice requests."""
         return {**self.ui_snapshot(), "tasks": self._tasks.snapshot()}
 
+    def configure_coder_tasks(self, dispatcher: Any, manager: Any) -> None:
+        self._tasks.configure_coder(dispatcher, manager)
+
+    def coder_task_action(self, task_id: str, action: str) -> dict:
+        return self._tasks.coder_action(task_id, action)
+
     def _record_transcript(self, role: str, text: str) -> None:
         text = text.strip()
         if not text:

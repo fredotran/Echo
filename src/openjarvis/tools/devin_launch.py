@@ -85,6 +85,12 @@ class DevinLaunchTool(BaseTool):
 
     tool_id = "devin_launch"
 
+    def __init__(self) -> None:
+        self._system: Any = None
+
+    def bind_system(self, system: Any) -> None:
+        self._system = system
+
     @property
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -186,6 +192,39 @@ class DevinLaunchTool(BaseTool):
         env = dict(os.environ)
         if model:
             env["DEVIN_MODEL"] = model
+        if self._system is None:
+            return ToolResult(
+                tool_name="devin_launch",
+                content=(
+                    "Cannot verify Coder tasks without a bound system; launch refused."
+                ),
+                success=False,
+            )
+        queue = None
+        linked_task = None
+        if self._system is not None:
+            manager = getattr(self._system, "agent_manager", None)
+            if manager is None:
+                return ToolResult(
+                    tool_name="devin_launch",
+                    content="Cannot verify linked Coder tasks; launch refused.",
+                    success=False,
+                )
+            from openjarvis.agents.coder_queue import CoderQueue
+
+            try:
+                queue = CoderQueue(manager._db_path)
+                linked_task = queue.begin_devin_launch(task_id)
+            except Exception:
+                logger.exception("Could not verify the linked Coder task")
+                if queue is not None:
+                    queue.close()
+                return ToolResult(
+                    tool_name="devin_launch",
+                    content="Cannot launch the linked Coder task; check the logs.",
+                    success=False,
+                )
+        resolved = False
         try:
             proc = subprocess.run(
                 [_DEVIN_TASK, "start", task_id],
@@ -194,13 +233,34 @@ class DevinLaunchTool(BaseTool):
                 timeout=_START_TIMEOUT,
                 env=env,
             )
+            resolved = True
         except subprocess.TimeoutExpired:
             logger.warning("devin_launch: devin-task start timed out for %r", task_id)
             return ToolResult(
                 tool_name="devin_launch",
-                content="devin-task start timed out.",
+                content=(
+                    "devin-task start timed out; its outcome is uncertain. "
+                    "Inspect the launcher and scope before resolving the task."
+                ),
                 success=False,
             )
+        finally:
+            if queue is not None:
+                try:
+                    if linked_task is not None:
+                        linked = (
+                            queue.end_devin_launch(linked_task)
+                            if resolved
+                            else queue.mark_devin_launch_uncertain(linked_task)
+                        )
+                        if linked["devin_cancel_requested"]:
+                            for tool in getattr(self._system, "tools", []):
+                                dispatcher = getattr(tool, "_coder_dispatcher", None)
+                                if dispatcher is not None:
+                                    dispatcher.wake_devin_cancel(linked_task)
+                                    break
+                finally:
+                    queue.close()
         content = (proc.stdout or "") + (proc.stderr or "")
         logger.info(
             "devin_launch: devin-task start %r exited %d: %s",

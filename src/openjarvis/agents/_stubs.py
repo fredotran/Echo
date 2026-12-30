@@ -404,6 +404,7 @@ class BaseAgent(ABC):
         *,
         max_continuations: int = 2,
         on_sentence: Optional[Callable[[str], bool]] = None,
+        before_continue: Optional[Callable[[], None]] = None,
     ) -> str:
         """Re-prompt on ``finish_reason == "length"`` to get complete output.
 
@@ -417,6 +418,8 @@ class BaseAgent(ABC):
         for _ in range(max_continuations):
             if finish_reason != "length":
                 break
+            if before_continue is not None:
+                before_continue()
             # Append what we have so far and ask the model to continue
             from openjarvis.core.types import Message, Role
 

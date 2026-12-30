@@ -2,6 +2,22 @@ use tauri::{AppHandle, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewW
 
 struct HydroPort(u16);
 
+#[tauri::command]
+fn coder_task_token(window: WebviewWindow, app: AppHandle) -> Result<String, String> {
+    if window.label() != "tasks" {
+        return Err("Task access is not available in this window".into());
+    }
+    let home = std::env::var_os("HOME").ok_or("Home directory unavailable")?;
+    let path = std::path::PathBuf::from(home)
+        .join(".openjarvis")
+        .join(format!("hydro-ui-token-{}", app.state::<HydroPort>().0));
+    let token = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    if token.len() != 43 || !token.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+        return Err("Invalid task access token".into());
+    }
+    Ok(token)
+}
+
 struct Overlay {
     label: &'static str,
     title: &'static str,
@@ -178,7 +194,8 @@ fn main() {
             close_overlay,
             toggle_overlay,
             open_task_popup,
-            resize_task_popup
+            resize_task_popup,
+            coder_task_token
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hydro Overlay");

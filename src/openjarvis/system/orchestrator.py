@@ -503,7 +503,17 @@ class QueryOrchestrator:
         tools: List[BaseTool] = []
         for name in tool_names:
             try:
-                if name == "retrieval" and s.memory_backend:
+                bound = next(
+                    (
+                        tool for tool in s.tools
+                        if name in ("managed_agent", "devin_launch")
+                        and getattr(tool, "tool_id", None) == name
+                    ),
+                    None,
+                )
+                if bound is not None:
+                    tools.append(bound)
+                elif name == "retrieval" and s.memory_backend:
                     from openjarvis.tools.retrieval import RetrievalTool
 
                     tools.append(RetrievalTool(s.memory_backend))

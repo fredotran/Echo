@@ -32,3 +32,32 @@ it('rejects malformed tasks', async () => {
   respond([{ ...snapshot.tasks[0], steps: [{ label: 'x' }] }]);
   await expect(readVoiceTasks(8010, signal)).rejects.toThrow('Invalid voice tasks snapshot');
 });
+
+it('shows persisted Coder state and a delete control', async () => {
+  const task = {
+    id: 'a'.repeat(32), coder_task_id: 'a'.repeat(32), request: 'Build a script',
+    category: 'coding' as const, status: 'cancel_requested' as const,
+    started_at: 1, updated_at: 2, steps: [],
+  };
+  const markup = renderToStaticMarkup(
+    <TasksOverlay snapshot={{ ...snapshot, tasks: [task] }} connected />
+  );
+  expect(markup).toContain('Cancelling');
+  expect(markup).toContain('Delete');
+  vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ ...snapshot, tasks: [task] })));
+  await expect(readVoiceTasks(8010, new AbortController().signal))
+    .resolves.toMatchObject({ tasks: [task] });
+});
+
+it('offers explicit resolution for an uncertain Coder task', () => {
+  const task = {
+    id: 'a'.repeat(32), coder_task_id: 'a'.repeat(32), coder_recoverable: true,
+    request: 'Build a script', category: 'coding' as const,
+    status: 'interrupted' as const, started_at: 1, updated_at: 2, steps: [],
+  };
+  const markup = renderToStaticMarkup(
+    <TasksOverlay snapshot={{ ...snapshot, tasks: [task] }} connected />
+  );
+  expect(markup).toContain('Resolve');
+  expect(markup).toContain('Needs attention');
+});

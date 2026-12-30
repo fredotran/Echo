@@ -180,12 +180,16 @@ class DevinTaskTool(BaseTool):
             if tmp_brief:
                 os.unlink(tmp_brief)
             raise _BadParams(f"brief file exceeds {_MAX_BRIEF_BYTES} bytes.")
-        args = [_DEVIN_TASK, "prepare", "--repo", str(repo_path), "--brief", str(brief_path)]
+        args = [
+            _DEVIN_TASK, "prepare", "--repo", str(repo_path), "--brief", str(brief_path)
+        ]
         if slug:
             args += ["--slug", slug]
         return args, tmp_brief
 
-    def _run(self, args: list[str], timeout: float = _TIMEOUT) -> subprocess.CompletedProcess:
+    def _run(
+        self, args: list[str], timeout: float = _TIMEOUT
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
             args, capture_output=True, text=True, timeout=timeout
         )
@@ -209,6 +213,9 @@ class DevinTaskTool(BaseTool):
             return self._fail(f"devin-task wrapper not found at {_DEVIN_TASK}")
 
         if action == "prepare":
+            from openjarvis.core.request_context import coder_execution
+
+            context = coder_execution.get()
             tmp_brief: Optional[str] = None
             try:
                 args, tmp_brief = self._build_prepare_args(params)
@@ -217,7 +224,13 @@ class DevinTaskTool(BaseTool):
             try:
                 proc = self._run(args)
             except subprocess.TimeoutExpired:
+                if context is not None:
+                    context.mark_uncertain("Devin preparation timed out")
                 return self._fail("devin-task prepare timed out.")
+            except OSError:
+                if context is not None:
+                    context.mark_uncertain("Devin preparation could not be verified")
+                raise
             finally:
                 if tmp_brief:
                     try:
@@ -225,6 +238,22 @@ class DevinTaskTool(BaseTool):
                     except OSError:
                         pass
             content = ((proc.stdout or "") + (proc.stderr or "")).strip()
+            if context is not None:
+                from openjarvis.tools.devin_launch import _read_meta, _task_dir
+
+                directory = _task_dir(content)
+                if (
+                    proc.returncode != 0
+                    or directory is None
+                    or _read_meta(directory).get("id") != content
+                ):
+                    context.mark_uncertain("Prepared Devin task could not be verified")
+                    return self._fail("Prepared Devin task could not be verified.")
+                try:
+                    context.link_devin(content)
+                except ValueError:
+                    context.mark_uncertain("Prepared Devin task could not be linked")
+                    return self._fail("Prepared Devin task could not be linked.")
             return ToolResult(
                 tool_name="devin_task",
                 content=content or f"devin-task prepare exited {proc.returncode}",

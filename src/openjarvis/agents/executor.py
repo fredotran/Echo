@@ -6,10 +6,11 @@ import json
 import logging
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from openjarvis.agents._stubs import AgentResult
 from openjarvis.agents.errors import (
+    AgentTickCancelled,
     AgentTickError,
     EscalateError,
     FatalError,
@@ -156,6 +157,7 @@ class AgentExecutor:
         self._bus = event_bus
         self._trace_store = trace_store
         self._toolkit_local = threading.local()
+        self._coder_local = threading.local()
 
     def set_system(self, system: Any) -> None:
         """Deferred system injection — called after JarvisSystem is constructed."""
@@ -235,7 +237,21 @@ class AgentExecutor:
         )
         return agent.run(input_text)
 
-    def execute_tick(self, agent_id: str, *, lock_already_held: bool = False) -> None:
+    def execute_coder_task(
+        self, task: dict, cancellation_requested: Callable[[], bool]
+    ) -> tuple[AgentResult | None, AgentTickError | None]:
+        """Execute one claimed Coder task without consuming other messages."""
+        self._coder_local.task = task
+        self._coder_local.cancellation_requested = cancellation_requested
+        try:
+            return self.execute_tick(task["agent_id"], lock_already_held=True)
+        finally:
+            del self._coder_local.task
+            del self._coder_local.cancellation_requested
+
+    def execute_tick(
+        self, agent_id: str, *, lock_already_held: bool = False
+    ) -> tuple[AgentResult | None, AgentTickError | None]:
         """Run one tick for the given agent.
 
         1. Acquire concurrency guard (start_tick)
@@ -258,12 +274,12 @@ class AgentExecutor:
                 self._set_activity(agent_id, "Preparing tick...")
             except ValueError:
                 logger.warning("Agent %s already running, skipping tick", agent_id)
-                return
+                return None, FatalError("Agent is already running")
 
         agent = self._manager.get_agent(agent_id)
         if agent is None:
             logger.error("Agent %s not found", agent_id)
-            return
+            return None, FatalError("Agent not found")
 
         self._bus.publish(
             EventType.AGENT_TICK_START,
@@ -340,9 +356,17 @@ class AgentExecutor:
                     tick_duration,
                     trace_steps,
                 )
+        return result, error_info
 
     def _run_with_retries(self, agent: dict) -> AgentResult:
         """Invoke the agent, retrying on RetryableError up to _MAX_RETRIES."""
+        if getattr(self._coder_local, "task", None) is not None:
+            try:
+                return self._invoke_agent(agent)
+            except AgentTickError:
+                raise
+            except Exception as exc:
+                raise classify_error(exc) from exc
         last_error: AgentTickError | None = None
 
         for attempt in range(_MAX_RETRIES):
@@ -398,6 +422,9 @@ class AgentExecutor:
         from openjarvis.agents import AgentRegistry
 
         agent_type = agent.get("agent_type", "monitor_operative")
+        coder_task = getattr(self._coder_local, "task", None)
+        if coder_task is not None and agent_type != "monitor_operative":
+            raise FatalError("Coder queue requires a monitor_operative agent")
         agent_cls = AgentRegistry.get(agent_type)
         if agent_cls is None:
             raise FatalError(f"Unknown agent type: {agent_type}")
@@ -578,6 +605,10 @@ class AgentExecutor:
         # before construction instead.
         if sys_prompt is not None and _accepts("system_prompt"):
             agent_kwargs["system_prompt"] = sys_prompt
+        if coder_task is not None:
+            agent_kwargs["cancellation_requested"] = (
+                self._coder_local.cancellation_requested
+            )
 
         # Forward whitelisted tuning keys from the agent's config_json. The
         # signature filter below still drops keys a class doesn't accept, so
@@ -733,7 +764,13 @@ class AgentExecutor:
         else:
             base = tick_note or "Continue your assigned task."
             input_text = f"Current date: {today}\n\n{base}"
-        pending = self._manager.get_pending_messages(agent["id"])
+        pending = (
+            []
+            if coder_task is not None
+            else self._manager.get_pending_messages(agent["id"])
+        )
+        if coder_task is not None:
+            input_text += f"\n\nNew instruction:\n{coder_task['description']}"
         if pending:
             user_msgs = "\n".join(f"User: {m['content']}" for m in pending)
             input_text = f"{input_text}\n\nNew instructions:\n{user_msgs}"
@@ -828,8 +865,12 @@ class AgentExecutor:
                 )
                 result = agent_instance.run(input_text, context=agent_ctx)
         finally:
+            if coder_task is not None:
+                agent_instance._executor.wait_for_timed_out_tools()
             resolved_toolkit.close()
 
+        if coder_task is not None and self._coder_local.cancellation_requested():
+            raise AgentTickCancelled("Cancellation requested")
         _elapsed = time.time() - _t0
         logger.info(
             "Agent %s: agent.run() completed in %.1fs, "
@@ -879,7 +920,18 @@ class AgentExecutor:
     ) -> None:
         """Update agent state after tick completion or failure."""
         self._set_activity(agent_id, "Finalizing...")
-        if error is None:
+        if isinstance(error, AgentTickCancelled):
+            self._manager.end_tick(agent_id)
+            self._bus.publish(
+                EventType.AGENT_TICK_END,
+                {
+                    "agent_id": agent_id,
+                    "duration": duration,
+                    "status": "cancelled",
+                    "result": "",
+                },
+            )
+        elif error is None:
             # Success
             logger.info(
                 "Tick succeeded for agent %s in %.1fs, response_len=%d",

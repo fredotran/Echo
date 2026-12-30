@@ -26,7 +26,8 @@ export interface VoiceDebugSnapshot extends VoiceSnapshot {
   transcript: TranscriptEntry[];
 }
 
-export type TaskStatus = 'waiting' | 'queued' | 'running' | 'done' | 'failed' | 'declined';
+export type TaskStatus = 'waiting' | 'queued' | 'running' | 'done' | 'failed' | 'declined'
+  | 'prepared' | 'cancel_requested' | 'cancelled' | 'interrupted';
 
 export interface TaskAction {
   label: string;
@@ -40,7 +41,10 @@ export interface TaskStep extends TaskAction {
 }
 
 export interface VoiceTask {
-  id: number;
+  id: number | string;
+  coder_task_id?: string;
+  coder_has_devin?: boolean;
+  coder_recoverable?: boolean;
   request: string;
   category: 'coding' | 'web' | 'research' | 'agent' | 'other';
   status: TaskStatus;
@@ -103,7 +107,8 @@ export async function readVoiceDebug(port: number, signal: AbortSignal): Promise
 
 function isTaskStatus(value: unknown): value is TaskStatus {
   return typeof value === 'string'
-    && ['waiting', 'queued', 'running', 'done', 'failed', 'declined'].includes(value);
+    && ['waiting', 'queued', 'running', 'done', 'failed', 'declined',
+      'prepared', 'cancel_requested', 'cancelled', 'interrupted'].includes(value);
 }
 
 function isTaskAction(value: unknown): value is TaskAction {
@@ -123,7 +128,10 @@ function isTaskStep(value: unknown): value is TaskStep {
 function isVoiceTask(value: unknown): value is VoiceTask {
   if (!value || typeof value !== 'object') return false;
   const task = value as Record<string, unknown>;
-  return typeof task.id === 'number'
+  return (typeof task.id === 'number' || typeof task.id === 'string')
+    && (task.coder_task_id === undefined || typeof task.coder_task_id === 'string')
+    && (task.coder_has_devin === undefined || typeof task.coder_has_devin === 'boolean')
+    && (task.coder_recoverable === undefined || typeof task.coder_recoverable === 'boolean')
     && typeof task.request === 'string'
     && typeof task.category === 'string'
     && ['coding', 'web', 'research', 'agent', 'other'].includes(task.category)

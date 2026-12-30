@@ -54,9 +54,9 @@ The **✓** button opens or closes the tasks overlay, also available at startup
 with `jarvis hydro --tasks-overlay`. It lists the last 50 spoken requests that
 made Hydro use a tool (coding, web search, managed agents and so on) with their
 steps, status and short result. Managed agents and Devin sessions are followed
-after Hydro has answered. Plain conversation is not listed, and the list is
-cleared when Hydro stops. Tasks are delegated by voice; the overlay only shows
-their progress.
+after Hydro has answered. Plain conversation is not listed. Coder tasks persist
+across restarts; other entries are cleared when Hydro stops. Coder tasks also
+have **Cancel** and **Delete** buttons, each requiring confirmation.
 
 Long names and the
 status area can be scrolled with the keyboard. The window has a minimum size
@@ -85,13 +85,15 @@ changing its frontend or native code. If the executable or graphical display
 is unavailable, Hydro warns and continues without the overlay. Use
 `jarvis hydro --no-overlay` for a headless session.
 
-Hydro exposes a read-only status endpoint on
+Hydro exposes a status endpoint on
 `127.0.0.1:8010`; set `[channel.voice] ui_port` or pass `--ui-port` to
 choose another port. If busy, Hydro tries the next ten ports and passes the
 actual port to its overlay. The endpoint exposes state, audio levels, and
 recent transcript text (`/voice/debug` returns the last 200 entries) and
-delegated tasks with their results (`/voice/tasks`), not audio. It has no authentication:
-**other local processes can read it**. Do not run Hydro and a voice channel
+delegated tasks with their results (`/voice/tasks`), not audio. The read-only
+endpoints have no authentication: **other local processes can read them**.
+Coder task changes require a per-instance token stored in a private local file,
+as well as a trusted overlay origin. Do not run Hydro and a voice channel
 in `jarvis serve` against the same microphone.
 
 ## Requirements
@@ -439,6 +441,43 @@ when `security.enforce_tool_confirmation = false`, while tools listed in
 `security.confirm_tools` still fail closed — a background tick cannot ask
 the question aloud. See [Security](#security).
 
+### Coder task queue
+
+Voice requests to Coder require spoken approval and are stored individually
+in a persistent FIFO queue. Hydro returns to ordinary conversation after
+dispatch; Coder processes one request at a time in the background. Ask Hydro
+to list Coder tasks, check a specific task, cancel it, or delete it. Hydro
+asks for confirmation before cancellation or deletion; if the task is
+ambiguous, identify it first.
+
+For queued Coder work, enable the `devin_task` tool in Coder's tool
+configuration. Direct `shell_exec` and `docker_shell_exec` are refused in
+these ticks so preparation can be linked to the queue. Launching through an
+unbound `devin_launch` tool is also refused; use the system-bound tool with
+its separate confirmation. Direct launches outside Hydro are not managed by
+the queue.
+
+Cancellation of a running Coder tick is cooperative: it stops at a safe
+boundary after any already-running tool has returned. A linked running Devin
+session receives a graceful termination request only when its scope and
+processes can be verified; Hydro does not force termination. Until the stop is
+confirmed the task remains visible as cancelling. Deleting an active task
+requests cancellation first. Deletion removes it from the task list, not its
+files, worktree, branch or retained execution record.
+
+After an unexpected shutdown, work whose worker cannot be verified is marked
+interrupted and is not automatically repeated. Such a task blocks later Coder
+work. Before resolving an interrupted task or uncertain launch, inspect its
+worker, Devin launcher and scope, and any other external work and artifacts.
+Once you have verified that all associated work has stopped, ask Hydro to
+resolve that specific Coder task, or use **Resolve** in the tasks overlay, and
+confirm the verification. Hydro additionally checks the worker identity and
+linked Devin scope where applicable; it cannot verify arbitrary external
+effects for you. It records the task as failed with an unknown outcome and
+allows the queue to continue, but never repeats the interrupted work.
+Deletion already requested takes effect only after this resolution. A
+cancellation whose scope cannot be verified remains visible and can be retried.
+
 ### Launching Devin CLI sessions
 
 For real coding work the roster splits the job in two: **Coder** turns the
@@ -565,9 +604,10 @@ memory tools) is the safe default for a first deployment.
     With `enforce_tool_confirmation = false`, confirmation-gated tools are
     auto-approved on background ticks — no voice callback exists there.
     Keep dangerous tools out of managed-agent `config_json` toolsets:
-    DevinWatch monitors with `file_read` + `git_*` only. `shell_exec`
-    remains on Coder because `devin-task prepare` needs it — treat any
-    agent holding it as able to run arbitrary commands on this machine.
+    DevinWatch monitors with `file_read` + `git_*` only. Queued voice
+    tasks for Coder refuse `shell_exec` and use `devin_task` for preparation;
+    other managed ticks retain their configured tools. Treat any agent with
+    shell access as able to run arbitrary commands on this machine.
 
 ## Troubleshooting
 

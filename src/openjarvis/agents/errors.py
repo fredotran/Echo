@@ -31,6 +31,10 @@ class EscalateError(AgentTickError):
     needs_human = True
 
 
+class AgentTickCancelled(AgentTickError):
+    """A managed tick stopped at a cooperative cancellation boundary."""
+
+
 _RETRYABLE_PATTERNS = (
     "rate limit",
     "rate_limit",

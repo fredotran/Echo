@@ -139,3 +139,34 @@ def test_devin_session_state_is_read_live(bus, board, tmp_path):
     assert board.snapshot()[0]["updated_at"] > started
     (tmp_path / "exit_code").write_text("1")
     assert board.snapshot()[0]["status"] == "failed"
+
+
+def test_persistent_coder_tasks_survive_board_recreation_and_accept_actions(
+    bus, tmp_path
+):
+    from types import SimpleNamespace
+
+    from openjarvis.agents.coder_dispatcher import CoderDispatcher
+    from openjarvis.agents.coder_queue import CoderQueue
+    from openjarvis.agents.manager import AgentManager
+
+    path = str(tmp_path / "agents.db")
+    manager = AgentManager(path)
+    agent = manager.create_agent("Coder")
+    queue = CoderQueue(path)
+    dispatcher = CoderDispatcher(queue, SimpleNamespace(), bus)
+    try:
+        task = queue.enqueue(agent["id"], "Write a script")
+        board = VoiceTaskBoard(bus)
+        board.configure_coder(dispatcher, manager)
+        assert board.snapshot()[0]["id"] == task["id"]
+        recreated = VoiceTaskBoard(None)
+        recreated.configure_coder(dispatcher, manager)
+        assert recreated.snapshot()[0]["status"] == "queued"
+        assert recreated.coder_action(task["id"], "delete") == {"accepted": True}
+        assert recreated.snapshot() == []
+        with pytest.raises(ValueError, match="not found"):
+            recreated.coder_action(task["id"], "delete")
+    finally:
+        queue.close()
+        manager.close()

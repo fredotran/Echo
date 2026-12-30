@@ -17,9 +17,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 
 from openjarvis.agents._stubs import AgentContext, AgentResult, ToolUsingAgent
+from openjarvis.agents.errors import AgentTickCancelled
 from openjarvis.agents.prompt_loader import (
     load_few_shot_exemplars,
     load_system_prompt_override,
@@ -128,6 +129,7 @@ class MonitorOperativeAgent(ToolUsingAgent):
         interactive: bool = False,
         confirm_callback=None,
         prompt_builder: Optional[Any] = None,
+        cancellation_requested: Optional[Callable[[], bool]] = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -174,6 +176,12 @@ class MonitorOperativeAgent(ToolUsingAgent):
         self._operator_id = operator_id
         self._session_store = session_store
         self._memory_backend = memory_backend
+        self._cancellation_requested = cancellation_requested
+
+    def _check_cancellation(self) -> None:
+        if self._cancellation_requested and self._cancellation_requested():
+            self._executor.wait_for_timed_out_tools()
+            raise AgentTickCancelled("Cancellation requested")
 
     # ------------------------------------------------------------------
     # Main run loop
@@ -186,6 +194,7 @@ class MonitorOperativeAgent(ToolUsingAgent):
         **kwargs: Any,
     ) -> AgentResult:
         """Execute the agent on *input* with the configured strategies."""
+        self._check_cancellation()
         self._emit_turn_start(input)
 
         # 1. Build system prompt with state context
@@ -253,6 +262,7 @@ class MonitorOperativeAgent(ToolUsingAgent):
         }
 
         for _turn in range(self._max_turns):
+            self._check_cancellation()
             turns += 1
 
             gen_kwargs: dict[str, Any] = {}
@@ -260,6 +270,7 @@ class MonitorOperativeAgent(ToolUsingAgent):
                 gen_kwargs["tools"] = openai_tools
 
             result = self._generate(messages, **gen_kwargs)
+            self._check_cancellation()
             usage = result.get("usage", {})
             for k in total_usage:
                 total_usage[k] += usage.get(k, 0)
@@ -296,11 +307,14 @@ class MonitorOperativeAgent(ToolUsingAgent):
                         name=action,
                         arguments=action_input,
                     )
+                    self._check_cancellation()
                     tool_result = self._executor.execute(tc)
+                    self._check_cancellation()
                     all_tool_results.append(tool_result)
                     observation_content = self._compress_observation(
                         tool_result.content
                     )
+                    self._check_cancellation()
                     messages.append(
                         Message(
                             role=Role.USER,
@@ -311,12 +325,16 @@ class MonitorOperativeAgent(ToolUsingAgent):
                     continue
 
                 # No tool calls at all -> check continuation, then final answer
-                content = self._check_continuation(result, messages)
+                content = self._check_continuation(
+                    result, messages, before_continue=self._check_cancellation
+                )
+                self._check_cancellation()
                 break
 
             # Execute each native tool call
             tool_calls_to_exec = tool_calls
             for tc in tool_calls_to_exec:
+                self._check_cancellation()
                 # Loop guard check
                 if self._loop_guard:
                     verdict = self._loop_guard.check_call(
@@ -341,6 +359,7 @@ class MonitorOperativeAgent(ToolUsingAgent):
                         continue
 
                 tool_result = self._executor.execute(tc)
+                self._check_cancellation()
                 all_tool_results.append(tool_result)
 
                 # Track explicit state storage
@@ -359,6 +378,7 @@ class MonitorOperativeAgent(ToolUsingAgent):
 
                 # Compress observation if strategy requires it
                 observation_content = self._compress_observation(tool_result.content)
+                self._check_cancellation()
 
                 messages.append(
                     Message(
@@ -373,6 +393,7 @@ class MonitorOperativeAgent(ToolUsingAgent):
                 self._extract_and_store(tc.name, tool_result.content)
         else:
             # Max turns exceeded
+            self._check_cancellation()
             self._save_session(input, content)
             msg_dicts = [_message_to_dict(m) for m in messages]
             return self._max_turns_result(
@@ -383,9 +404,11 @@ class MonitorOperativeAgent(ToolUsingAgent):
             )
 
         # 6. Save session
+        self._check_cancellation()
         self._save_session(input, content)
 
         # 7. Auto-persist state if agent didn't do it explicitly
+        self._check_cancellation()
         if not state_stored_by_tool:
             self._auto_persist_state(content)
 

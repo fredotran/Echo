@@ -11,6 +11,10 @@ const VISIBLE_SECONDS: Record<VoiceTask['status'], number> = {
   declined: 6,
   done: 10,
   failed: 15,
+  prepared: 10,
+  cancel_requested: 10,
+  cancelled: 10,
+  interrupted: 15,
 };
 
 export function popupKey(task: VoiceTask): string {

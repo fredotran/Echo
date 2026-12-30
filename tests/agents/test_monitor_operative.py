@@ -2,8 +2,12 @@
 
 from unittest.mock import MagicMock
 
+import pytest
+
+from openjarvis.agents.errors import AgentTickCancelled
 from openjarvis.agents.monitor_operative import MonitorOperativeAgent
 from openjarvis.core.registry import AgentRegistry
+from openjarvis.core.types import ToolResult
 
 
 def _make_engine(content: str = "Hello") -> MagicMock:
@@ -76,3 +80,55 @@ class TestMonitorOperativeAgent:
         agent._auto_persist_state(" \n\t")
 
         memory.store.assert_not_called()
+
+    @pytest.mark.parametrize("native", [True, False])
+    def test_cancellation_after_tool_stops_further_work(self, native) -> None:
+        cancelled = False
+        agent = MonitorOperativeAgent(
+            _make_engine(),
+            "test-model",
+            cancellation_requested=lambda: cancelled,
+        )
+        response = {
+            "content": 'Action: example\nAction Input: {}',
+            "usage": {},
+        }
+        if native:
+            response["tool_calls"] = [
+                {"id": "one", "name": "example", "arguments": "{}"},
+                {"id": "two", "name": "example", "arguments": "{}"},
+            ]
+        agent._generate = MagicMock(return_value=response)
+
+        def execute(call):
+            nonlocal cancelled
+            cancelled = True
+            return ToolResult(tool_name=call.name, content="done")
+
+        agent._executor.execute = MagicMock(side_effect=execute)
+        with pytest.raises(AgentTickCancelled):
+            agent.run("Work")
+        assert agent._executor.execute.call_count == 1
+        assert agent._generate.call_count == 1
+
+    def test_cancellation_after_model_response_blocks_tools(self) -> None:
+        cancelled = False
+        agent = MonitorOperativeAgent(
+            _make_engine(),
+            "test-model",
+            cancellation_requested=lambda: cancelled,
+        )
+
+        def generate(*args, **kwargs):
+            nonlocal cancelled
+            cancelled = True
+            return {
+                "content": "",
+                "tool_calls": [{"id": "one", "name": "example", "arguments": "{}"}],
+            }
+
+        agent._generate = MagicMock(side_effect=generate)
+        agent._executor.execute = MagicMock()
+        with pytest.raises(AgentTickCancelled):
+            agent.run("Work")
+        agent._executor.execute.assert_not_called()

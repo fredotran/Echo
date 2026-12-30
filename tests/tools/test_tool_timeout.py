@@ -57,6 +57,46 @@ class FastTool(BaseTool):
 
 
 class TestToolTimeout:
+    def test_cancellation_can_wait_for_a_timed_out_tool(self):
+        started = threading.Event()
+        release = threading.Event()
+        waited = threading.Event()
+
+        class BlockingTool(BaseTool):
+            tool_id = "blocking"
+
+            @property
+            def spec(self):
+                return ToolSpec(
+                    name="blocking", description="test", timeout_seconds=0.01
+                )
+
+            def execute(self, **params):
+                started.set()
+                release.wait()
+                return ToolResult(tool_name="blocking", content="done")
+
+        executor = ToolExecutor([BlockingTool()])
+        try:
+            result = executor.execute(
+                ToolCall(id="1", name="blocking", arguments="{}")
+            )
+            assert started.is_set()
+            assert not result.success
+
+            def wait():
+                executor.wait_for_timed_out_tools()
+                waited.set()
+
+            thread = threading.Thread(target=wait)
+            thread.start()
+            assert not waited.wait(0.05)
+            release.set()
+            thread.join(timeout=2)
+            assert waited.is_set()
+        finally:
+            release.set()
+
     def test_fast_tool_succeeds(self):
         executor = ToolExecutor([FastTool()])
         call = ToolCall(id="1", name="fast_tool", arguments='{"input": "hello"}')
