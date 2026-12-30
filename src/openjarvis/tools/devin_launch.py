@@ -1,10 +1,8 @@
 """Devin CLI launch tool — gated start of bypass-mode coding sessions.
 
-Managed agents (e.g. Coder) prepare tasks with ``devin-task prepare`` but can
-never launch them: this tool is listed in ``[security] confirm_tools`` and
-fails closed on background ticks, so the only path that reaches Devin's
-``--permission-mode dangerous`` is an interactive turn with a real voice/TTY
-confirmation.
+Managed agents prepare tasks with ``devin-task prepare``. A direct launch
+requires confirmation; the Coder dispatcher may instead launch the one linked
+task covered by an earlier explicit voice confirmation.
 """
 
 from __future__ import annotations
@@ -14,6 +12,7 @@ import logging
 import os
 import re
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Optional
 
@@ -100,7 +99,10 @@ class DevinLaunchTool(BaseTool):
                 "permission mode. The task must have been prepared beforehand "
                 "(devin-task prepare / Coder agent) and be in 'prepared' state. "
                 "Returns the task id; the session then runs asynchronously — "
-                "poll with devin-task status or the DevinWatch agent."
+                "poll with devin-task status or the DevinWatch agent. "
+                "'Agent Devin' refers to this Devin CLI session, not Coder "
+                "or DevinWatch. Launch only on an explicit request and "
+                "after user confirmation."
             ),
             parameters={
                 "type": "object",
@@ -211,10 +213,32 @@ class DevinLaunchTool(BaseTool):
                     success=False,
                 )
             from openjarvis.agents.coder_queue import CoderQueue
+            from openjarvis.core.request_context import coder_launch_approval
+
+            approval = coder_launch_approval.get()
+            if approval is not None and approval.devin_task_id != task_id:
+                return ToolResult(
+                    tool_name="devin_launch",
+                    content="The approval does not cover this Devin task.",
+                    success=False,
+                )
 
             try:
                 queue = CoderQueue(manager._db_path)
-                linked_task = queue.begin_devin_launch(task_id)
+                guard = (
+                    approval.start_lock
+                    if approval is not None and approval.start_lock is not None
+                    else nullcontext()
+                )
+                with guard:
+                    if approval is not None and approval.stopped and approval.stopped():
+                        raise ValueError("The Coder dispatcher is stopping")
+                    linked_task = queue.begin_devin_launch(
+                        task_id,
+                        approved_coder_task_id=(
+                            approval.coder_task_id if approval is not None else None
+                        ),
+                    )
             except Exception:
                 logger.exception("Could not verify the linked Coder task")
                 if queue is not None:
@@ -225,6 +249,7 @@ class DevinLaunchTool(BaseTool):
                     success=False,
                 )
         resolved = False
+        launch_error = ""
         try:
             proc = subprocess.run(
                 [_DEVIN_TASK, "start", task_id],
@@ -234,6 +259,11 @@ class DevinLaunchTool(BaseTool):
                 env=env,
             )
             resolved = True
+            if proc.returncode != 0 and approval is not None:
+                details = ((proc.stdout or "") + (proc.stderr or "")).strip()
+                launch_error = (
+                    f"Agent Devin launch failed (exit {proc.returncode}): {details}"
+                )
         except subprocess.TimeoutExpired:
             logger.warning("devin_launch: devin-task start timed out for %r", task_id)
             return ToolResult(
@@ -249,16 +279,18 @@ class DevinLaunchTool(BaseTool):
                 try:
                     if linked_task is not None:
                         linked = (
-                            queue.end_devin_launch(linked_task)
+                            queue.end_devin_launch(linked_task, error=launch_error)
                             if resolved
                             else queue.mark_devin_launch_uncertain(linked_task)
                         )
-                        if linked["devin_cancel_requested"]:
-                            for tool in getattr(self._system, "tools", []):
-                                dispatcher = getattr(tool, "_coder_dispatcher", None)
-                                if dispatcher is not None:
+                        for tool in getattr(self._system, "tools", []):
+                            dispatcher = getattr(tool, "_coder_dispatcher", None)
+                            if dispatcher is not None:
+                                if linked["devin_cancel_requested"]:
                                     dispatcher.wake_devin_cancel(linked_task)
-                                    break
+                                elif not linked["devin_launch_uncertain"]:
+                                    dispatcher.wake(linked["agent_id"])
+                                break
                 finally:
                     queue.close()
         content = (proc.stdout or "") + (proc.stderr or "")

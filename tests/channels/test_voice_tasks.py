@@ -1,4 +1,6 @@
 import os
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -6,6 +8,36 @@ from openjarvis.channels.voice_tasks import VoiceTaskBoard
 from openjarvis.core.events import EventBus, EventType
 
 AGENT = "agent-uuid"
+
+
+@pytest.mark.parametrize("supports_hotwords", [True, False])
+def test_voice_agent_vocabulary_respects_backend_capability(supports_hotwords):
+    from openjarvis.channels.voice import VoiceChannel
+
+    class Backend:
+        def __init__(self):
+            self.supports_hotwords = supports_hotwords
+            self.hotwords = None
+
+        def transcribe(self, audio, *, format, language, hotwords=None):
+            self.hotwords = hotwords
+            return SimpleNamespace(text="Agent Coder")
+
+    backend = Backend()
+    channel = VoiceChannel.__new__(VoiceChannel)
+    channel._tasks = MagicMock()
+    channel._get_stt = lambda: backend
+    channel._get_config = lambda: SimpleNamespace(
+        speech=SimpleNamespace(language="en", hotwords="Custom, agent coder")
+    )
+    channel.configure_coder_tasks(MagicMock(), MagicMock())
+    assert channel._transcribe([b"\x00\x00" * 160]) == "Agent Coder"
+    if supports_hotwords:
+        assert backend.hotwords == (
+            "Custom, agent coder, Agent Wolf, Agent Sherlock, Agent Devin, Devin"
+        )
+    else:
+        assert backend.hotwords == "Custom, agent coder"
 
 
 @pytest.fixture

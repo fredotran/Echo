@@ -422,7 +422,12 @@ work in a single voice turn:
 - `action="status"` reports the agent's state and its latest findings, so a
   later "what did Sherlock find?" picks up where the run left off.
 
-Agents are resolved by name or ID prefix, case-insensitively. The Echo
+Agents are resolved by exact ID or case-insensitive name. An unambiguous
+partial name also works; ambiguous names are rejected. The spoken names
+**Agent Coder**, **Agent Wolf**, and **Agent Sherlock** refer to the managed
+agents Coder, Wolf, and Sherlock. Devin is a separate coding tool and session,
+which can be addressed as **Agent Devin**; it is not an alias for Coder or
+DevinWatch. The Echo
 roster:
 
 | Agent | Type | Role |
@@ -433,7 +438,7 @@ roster:
 | DevinWatch | `monitor_operative` | Watches `~/.openjarvis/devin-tasks/` and reports session outcomes |
 | Morning | `morning_digest` | On-demand daily briefing (same sources as `[digest]`) |
 
-Example voice requests: *"ask Sherlock to research X"*, *"what is Wolf's
+Example voice requests: *"ask Agent Sherlock to research X"*, *"what is Agent Wolf's
 status"*, *"have Morning run the briefing"*. Managed ticks reuse the
 system's engine, model, security policy and tool resolution; they
 auto-approve natively confirmation-gated tools (`shell_exec`, `git_commit`, …)
@@ -444,18 +449,34 @@ the question aloud. See [Security](#security).
 ### Coder task queue
 
 Voice requests to Coder require spoken approval and are stored individually
-in a persistent FIFO queue. Hydro returns to ordinary conversation after
+in a persistent FIFO queue. The single confirmation explicitly authorizes
+Coder to prepare the request and start its linked Agent Devin session in
+**bypass permission mode**, with full autonomy and no further confirmation.
+Coder selects the repository during preparation.
+For preparation without a launch, say "Ask Agent Coder to prepare the task
+only; do not start Agent Devin" and verify that the confirmation says it will
+not start Devin. Hydro returns to ordinary conversation after
 dispatch; Coder processes one request at a time in the background. Ask Hydro
 to list Coder tasks, check a specific task, cancel it, or delete it. Hydro
 asks for confirmation before cancellation or deletion; if the task is
 ambiguous, identify it first.
 
+For example, say *"list Agent Coder's tasks"* or *"show me the tasks for
+Agent Coder"*. These exact read-only requests use the task queue directly;
+the list reports up to the 20 most recent tasks and notes when others are
+omitted. Other phrasings are interpreted by the orchestrator as usual. On supported
+Whisper backends, Hydro adds the agent names and Devin to the configured
+speech vocabulary hints, including "Agent Devin". The current Sherpa/Parakeet backend ignores these
+hints, so transcription errors can still occur there.
+
 For queued Coder work, enable the `devin_task` tool in Coder's tool
 configuration. Direct `shell_exec` and `docker_shell_exec` are refused in
-these ticks so preparation can be linked to the queue. Launching through an
-unbound `devin_launch` tool is also refused; use the system-bound tool with
-its separate confirmation. Direct launches outside Hydro are not managed by
-the queue.
+these ticks so preparation can be linked to the queue. Once preparation
+succeeds, the dispatcher starts only the Devin task linked to that approved
+request. Older queued tasks do not acquire this authorization retroactively.
+If preparation or launch fails, the task reports the failure; uncertain
+launches are not retried automatically. Direct launches outside Hydro are
+not managed by the queue.
 
 Cancellation of a running Coder tick is cooperative: it stops at a safe
 boundary after any already-running tool has returned. A linked running Devin
@@ -490,9 +511,11 @@ The actual launch is the `devin_launch` tool: it starts the prepared session
 as `devin -p --permission-mode dangerous` (full autonomy, no in-session
 confirmations). Because bypass mode is involved, `devin_launch` sets
 `requires_confirmation` *and* belongs in `[security] confirm_tools` — the
-voice channel asks aloud before it runs, while any background tick fails
-closed. Only tasks still in `prepared` state can be launched, and the task
-id must come from Coder's report (or `devin-task status`), never guessed.
+voice channel asks aloud before a direct launch. For an approved voice Coder
+request, the dispatcher uses the earlier combined approval for exactly its
+linked Devin task; other background launches still fail closed. Only tasks
+still in `prepared` state can be launched, and their ID must be verified
+against the linked task or come from Coder's report, never guessed.
 
 Each session runs inside a transient `systemd-run --user` scope that caps
 the whole process tree (the CLI plus every tool it spawns): `CPUQuota=400%`,

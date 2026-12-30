@@ -53,6 +53,51 @@ def test_request_key_is_idempotent_but_cannot_replace_description(queue):
     assert len(store.list(agent_id)) == 1
 
 
+def test_auto_launch_approval_is_bound_and_consumed(queue):
+    store, agent_id, _ = queue
+    task = store.enqueue(agent_id, "Work", auto_launch_devin=True)
+    claim = store.claim_next(agent_id)
+    store.finish(task["id"], claim["claim_token"], "prepared", devin_task_id="devin-1")
+    with pytest.raises(ValueError, match="not approved"):
+        store.begin_devin_launch("devin-1", approved_coder_task_id="another")
+    assert store.begin_devin_launch(
+        "devin-1", approved_coder_task_id=task["id"]
+    ) == task["id"]
+    store.end_devin_launch(task["id"])
+    with pytest.raises(ValueError, match="not approved"):
+        store.begin_devin_launch("devin-1", approved_coder_task_id=task["id"])
+
+
+def test_next_coder_task_waits_until_automatic_launch_is_resolved(queue):
+    store, agent_id, _ = queue
+    task = store.enqueue(agent_id, "Work", auto_launch_devin=True)
+    claim = store.claim_next(agent_id)
+    store.finish(task["id"], claim["claim_token"], "prepared", devin_task_id="devin-1")
+    next_task = store.enqueue(agent_id, "Next")
+    assert store.claim_next(agent_id) is None
+    store.begin_devin_launch("devin-1", approved_coder_task_id=task["id"])
+    assert store.claim_next(agent_id) is None
+    store.end_devin_launch(task["id"])
+    assert store.claim_next(agent_id)["id"] == next_task["id"]
+
+
+def test_interrupted_automatic_launch_blocks_the_queue(queue, monkeypatch):
+    from openjarvis.agents import coder_queue
+
+    store, agent_id, _ = queue
+    task = store.enqueue(agent_id, "Work", auto_launch_devin=True)
+    claim = store.claim_next(agent_id)
+    store.finish(task["id"], claim["claim_token"], "prepared", devin_task_id="devin-1")
+    store.enqueue(agent_id, "Later")
+    monkeypatch.setattr(coder_queue, "_process_start", lambda pid: None)
+    store.reconcile(agent_id)
+    assert store.get(task["id"])["devin_launch_uncertain"]
+    monkeypatch.undo()
+    with pytest.raises(ValueError, match="cannot launch"):
+        store.begin_devin_launch("devin-1")
+    assert store.claim_next(agent_id) is None
+
+
 def test_queued_cancel_prevents_claim_and_running_cancel_waits_for_worker(queue):
     store, agent_id, _ = queue
     first = store.enqueue(agent_id, "Do not start")

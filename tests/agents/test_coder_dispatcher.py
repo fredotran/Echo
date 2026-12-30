@@ -1,6 +1,9 @@
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
 
 from openjarvis.agents._stubs import AgentResult
 from openjarvis.agents.coder_dispatcher import CoderDispatcher
@@ -107,7 +110,46 @@ def test_external_tick_failure_wakes_queued_work(tmp_path):
         manager.close()
 
 
-def test_voice_delegation_requires_approval_and_propagates_identity(tmp_path):
+def test_cancel_before_automatic_launch_wakes_next_task(tmp_path, monkeypatch):
+    from openjarvis.agents import devin_cancel
+    from openjarvis.tools import devin_launch
+
+    path = str(tmp_path / "agents.db")
+    manager = AgentManager(path)
+    agent = manager.create_agent("Coder")
+    queue = CoderQueue(path)
+    task = queue.enqueue(agent["id"], "First", auto_launch_devin=True)
+    claim = queue.claim_next(agent["id"])
+    queue.finish(task["id"], claim["claim_token"], "prepared", devin_task_id="devin-1")
+    later = queue.enqueue(agent["id"], "Next")
+    directory = tmp_path / "devin-1"
+    directory.mkdir()
+    (directory / "meta.json").write_text('{"id":"devin-1"}')
+    (directory / "status").write_text("prepared")
+    monkeypatch.setattr(devin_launch, "_TASKS_ROOT", tmp_path)
+    stop = MagicMock()
+    monkeypatch.setattr(devin_cancel, "stop_devin_scope", stop)
+    dispatcher = CoderDispatcher(
+        queue,
+        SimpleNamespace(execute_coder_task=lambda task, cancellation: (
+            AgentResult(content="done"), None
+        )),
+        None,
+    )
+    try:
+        dispatcher.cancel(task["id"])
+        _wait_for(lambda: queue.get(later["id"])["status"] == "completed")
+        assert queue.get(task["id"])["status"] == "cancelled"
+        stop.assert_called_once_with("devin-1", allow_absent=True)
+    finally:
+        dispatcher.close()
+        _wait_for(lambda: dispatcher._queue_closed)
+        manager.close()
+
+
+def test_voice_delegation_requires_approval_and_propagates_identity(
+    tmp_path, monkeypatch
+):
     path = str(tmp_path / "agents.db")
     manager = AgentManager(path)
     agent = manager.create_agent("Coder")
@@ -127,7 +169,7 @@ def test_voice_delegation_requires_approval_and_propagates_identity(tmp_path):
     call = ToolCall(
         id="call-1",
         name="managed_agent",
-        arguments='{"action":"run","agent":"Coder","task":"Write a script"}',
+        arguments='{"action":"run","agent":"Agent Coder","task":"Write a script"}',
     )
     token = voice_turn.set(VoiceTurn(message_id="turn-1"))
     try:
@@ -138,20 +180,161 @@ def test_voice_delegation_requires_approval_and_propagates_identity(tmp_path):
         ).execute(call)
         assert not denied.success
         assert tool._coder_dispatcher.queue.list(agent["id"]) == []
+        with monkeypatch.context() as patch:
+            patch.setattr(tool, "confirmation_prompt", lambda **params: "Continue?")
+            incomplete = ToolExecutor(
+                [tool], interactive=True, confirm_callback=lambda prompt: True
+            ).execute(call)
+            assert not incomplete.success
+            assert tool._coder_dispatcher.queue.list(agent["id"]) == []
         approved = ToolExecutor(
             [tool], interactive=True, confirm_callback=lambda prompt: True
         ).execute(call)
         assert approved.success
         task_id = approved.metadata["coder_task_id"]
         _wait_for(
-            lambda: tool._coder_dispatcher.queue.get(task_id)["status"] == "completed"
+            lambda: tool._coder_dispatcher.queue.get(task_id)["status"] == "failed"
         )
         task = tool._coder_dispatcher.queue.get(task_id)
         assert task["request_key"] == "turn-1:call-1"
+        assert "did not prepare" in task["result"]
         assert manager.get_pending_messages(agent["id"]) == []
     finally:
         voice_turn.reset(token)
         tool._coder_dispatcher.queue.close()
+        manager.close()
+
+
+def test_managed_agent_prefix_and_ambiguous_names(tmp_path):
+    manager = AgentManager(str(tmp_path / "agents.db"))
+    coder = manager.create_agent("Coder")
+    wolf = manager.create_agent("Wolf")
+    sherlock = manager.create_agent("Sherlock")
+    manager.create_agent("Code Reviewer")
+    try:
+        resolve = ManagedAgentTool._resolve_agent
+        assert resolve(manager, coder["id"])["id"] == coder["id"]
+        assert resolve(manager, "aGeNt CoDeR")["id"] == coder["id"]
+        assert resolve(manager, "Agent Wolf")["id"] == wolf["id"]
+        assert resolve(manager, "agent sherlock")["id"] == sherlock["id"]
+        assert resolve(manager, "code") is None
+        assert resolve(manager, "Agent Code") is None
+        manager.create_agent("Coder")
+        assert resolve(manager, "Agent Coder") is None
+    finally:
+        manager.close()
+
+
+@pytest.mark.parametrize("mode", ["structured", "function_calling"])
+def test_wired_voice_lists_coder_tasks_without_delegating(tmp_path, mode):
+    from openjarvis.agents.orchestrator import OrchestratorAgent
+    from openjarvis.core.config import JarvisConfig
+    from openjarvis.sessions.session import SessionStore
+    from openjarvis.system import JarvisSystem
+
+    path = str(tmp_path / "agents.db")
+    manager = AgentManager(path)
+    coder = manager.create_agent("Coder")
+    queue = CoderQueue(path)
+    task = queue.enqueue(coder["id"], "Review the example")
+    tool = ManagedAgentTool()
+    tool._system = SimpleNamespace(agent_manager=manager)
+    tool._coder_dispatcher = SimpleNamespace(queue=queue)
+    engine = MagicMock()
+    engine.generate.return_value = {"content": "Ordinary answer"}
+    agent = OrchestratorAgent(engine, "test", tools=[tool], mode=mode)
+    system = JarvisSystem(
+        config=JarvisConfig(), bus=EventBus(), engine=engine, engine_key="mock",
+        model="mock", agent_name="orchestrator"
+    )
+    system.session_store = SessionStore(db_path=tmp_path / "sessions.db")
+    system.ask = lambda query, **kwargs: {"content": agent.run(query).content}
+    handlers = []
+    bridge = SimpleNamespace(on_message=handlers.append, send=MagicMock())
+    system.wire_channel(bridge)
+    try:
+        for index, content in enumerate(
+            ("Show me the tasks for Agent Coder.", "hello")
+        ):
+            handlers[0](SimpleNamespace(
+                channel="voice", conversation_id="chat", sender="user",
+                message_id=f"turn-{index}", content=content
+            ))
+        listed, conversation = [call.args[1] for call in bridge.send.call_args_list]
+        assert task["id"] in listed
+        assert "Review the example" in listed
+        assert conversation == "Ordinary answer"
+        assert len(queue.list(coder["id"])) == 1
+        assert engine.generate.call_count == 1
+    finally:
+        queue.close()
+        manager.close()
+        system.session_store.close()
+
+
+def test_voice_list_respects_governance_and_does_not_match_mutations(tmp_path):
+    from openjarvis.agents.orchestrator import OrchestratorAgent
+
+    manager = AgentManager(str(tmp_path / "agents.db"))
+    manager.create_agent("Coder")
+    tool = ManagedAgentTool()
+    tool._system = SimpleNamespace(agent_manager=manager)
+    engine = MagicMock()
+    agent = OrchestratorAgent(
+        engine, "test", tools=[tool], before_tool_call=lambda name, args: False
+    )
+    token = voice_turn.set(VoiceTurn(message_id="turn-list"))
+    try:
+        result = agent.run("List Agent Coder's tasks")
+        assert not result.tool_results[0].success
+        assert "[Governance]" in result.content
+        engine.generate.assert_not_called()
+        confirmation_agent = OrchestratorAgent(
+            engine, "test", tools=[tool], interactive=True,
+            confirm_callback=lambda prompt: False, confirm_tools=["managed_agent"]
+        )
+        refused = confirmation_agent.run("List Agent Coder's tasks")
+        assert not refused.tool_results[0].success
+        for text in (
+            "delete Agent Coder's tasks",
+            "list Agent Coder's tasks and delete them",
+            "don't list Agent Coder's tasks",
+            "ask Agent Coder to list tasks",
+        ):
+            assert not agent._is_coder_list_request(text)
+    finally:
+        voice_turn.reset(token)
+        manager.close()
+
+
+def test_voice_list_limit_and_coder_mutation_confirmation(tmp_path):
+    manager = AgentManager(str(tmp_path / "agents.db"))
+    coder = manager.create_agent("Coder")
+    queue = CoderQueue(str(tmp_path / "agents.db"))
+    for index in range(21):
+        queue.enqueue(coder["id"], f"Task {index}")
+    tool = ManagedAgentTool()
+    tool._system = SimpleNamespace(agent_manager=manager)
+    tool._coder_dispatcher = SimpleNamespace(queue=queue)
+    token = voice_turn.set(VoiceTurn(message_id="turn-list"))
+    try:
+        result = tool.execute(action="list", agent="Agent Coder")
+        assert result.success
+        assert result.content.startswith("Showing the most recent 20 of 21 tasks:")
+        assert "Task 0\n" not in result.content
+        target = queue.list(coder["id"])[-1]
+        refused = ToolExecutor([tool]).execute(ToolCall(
+            id="delete", name="managed_agent",
+            arguments=(
+                '{"action":"delete","agent":"Agent Coder","task_id":"'
+                + target["id"] + '"}'
+            ),
+        ))
+        assert not refused.success
+        assert queue.get(target["id"])["deleted_at"] is None
+    finally:
+        voice_turn.reset(token)
+        queue.close()
         manager.close()
 
 
@@ -162,7 +345,7 @@ def test_other_managed_agents_keep_voice_confirmation_policy(tmp_path, monkeypat
     tool._system = SimpleNamespace(agent_manager=manager)
     monkeypatch.setattr(
         tool, "_run",
-        lambda manager, agent, task: ToolResult(
+        lambda manager, agent, task, **kwargs: ToolResult(
             tool_name="managed_agent", content="ok"
         ),
     )

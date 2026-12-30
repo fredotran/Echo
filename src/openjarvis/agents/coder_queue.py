@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS coder_queue (
     owner_start TEXT,
     result TEXT NOT NULL DEFAULT '',
     devin_task_id TEXT,
+    auto_launch_devin INTEGER NOT NULL DEFAULT 0,
     devin_launching INTEGER NOT NULL DEFAULT 0,
     devin_launch_uncertain INTEGER NOT NULL DEFAULT 0,
     devin_launch_owner_pid INTEGER,
@@ -68,6 +69,8 @@ def coder_task_status(task: dict) -> tuple[str, str]:
         status, detail = "interrupted", "Devin launch outcome is uncertain"
     elif task["devin_launching"]:
         status, detail = "waiting", "Launching Devin"
+    elif task["auto_launch_devin"] and status == "prepared":
+        status, detail = "waiting", "Preparing Agent Devin launch"
     elif devin_id and status == "prepared":
         from openjarvis.tools.devin_launch import _read_meta, _task_dir, live_status
 
@@ -122,6 +125,7 @@ class CoderQueue:
                 ("owner_pid", "INTEGER"),
                 ("owner_start", "TEXT"),
                 ("devin_task_id", "TEXT"),
+                ("auto_launch_devin", "INTEGER NOT NULL DEFAULT 0"),
                 ("devin_launching", "INTEGER NOT NULL DEFAULT 0"),
                 ("devin_launch_uncertain", "INTEGER NOT NULL DEFAULT 0"),
                 ("devin_launch_owner_pid", "INTEGER"),
@@ -135,6 +139,17 @@ class CoderQueue:
                     conn.execute(
                         f"ALTER TABLE coder_queue ADD COLUMN {name} {declaration}"
                     )
+            conn.execute("DROP TRIGGER IF EXISTS coder_queue_guard_tick")
+            conn.execute(
+                "CREATE TRIGGER coder_queue_guard_tick "
+                "BEFORE UPDATE OF status ON managed_agents "
+                "WHEN NEW.status = 'running' AND EXISTS ("
+                "SELECT 1 FROM coder_queue WHERE agent_id = NEW.id AND "
+                "(status IN ('running', 'cancel_requested', 'interrupted') "
+                "OR devin_launch_uncertain = 1 OR devin_launching = 1 "
+                "OR (status = 'prepared' AND auto_launch_devin = 1))) "
+                "BEGIN SELECT RAISE(ABORT, 'Coder task already owns the agent'); END"
+            )
 
     def close(self) -> None:
         with self._lock:
@@ -172,7 +187,8 @@ class CoderQueue:
             return [dict(row) for row in rows]
 
     def enqueue(
-        self, agent_id: str, description: str, *, request_key: str | None = None
+        self, agent_id: str, description: str, *, request_key: str | None = None,
+        auto_launch_devin: bool = False,
     ) -> dict:
         description = description.strip()
         if not description:
@@ -194,9 +210,12 @@ class CoderQueue:
             conn.execute(
                 "INSERT INTO coder_queue "
                 "(id, agent_id, request_key, description, status, "
-                "created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, 'queued', ?, ?)",
-                (task_id, agent_id, request_key, description, now, now),
+                "auto_launch_devin, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)",
+                (
+                    task_id, agent_id, request_key, description,
+                    int(auto_launch_devin), now, now,
+                ),
             )
             task = self._get(conn, task_id)
             assert task is not None
@@ -210,7 +229,9 @@ class CoderQueue:
         with self._transaction() as conn:
             active = conn.execute(
                 "SELECT 1 FROM coder_queue WHERE agent_id = ? "
-                "AND status IN ('running', 'cancel_requested', 'interrupted')",
+                "AND (status IN ('running', 'cancel_requested', 'interrupted') "
+                "OR devin_launch_uncertain = 1 OR devin_launching = 1 "
+                "OR (status = 'prepared' AND auto_launch_devin = 1))",
                 (agent_id,),
             ).fetchone()
             if active is not None:
@@ -274,6 +295,27 @@ class CoderQueue:
                         "UPDATE coder_queue SET devin_launch_uncertain = 1, "
                         "updated_at = ? WHERE id = ?",
                         (time.time(), row["id"]),
+                    )
+            for row in conn.execute(
+                "SELECT * FROM coder_queue WHERE agent_id = ? AND status = 'prepared' "
+                "AND auto_launch_devin = 1 AND devin_launching = 0",
+                (agent_id,),
+            ).fetchall():
+                pid, started = row["owner_pid"], row["owner_start"]
+                try:
+                    alive = pid and started and _process_start(pid) == started
+                except OSError:
+                    alive = False
+                if not alive:
+                    conn.execute(
+                        "UPDATE coder_queue SET devin_launch_uncertain = 1, "
+                        "auto_launch_devin = 0, result = ?, updated_at = ? "
+                        "WHERE id = ?",
+                        (
+                            "Agent Devin launch was interrupted before its outcome "
+                            "could be verified",
+                            time.time(), row["id"],
+                        ),
                     )
 
     def request_cancel(self, task_id: str) -> dict:
@@ -408,9 +450,14 @@ class CoderQueue:
                 devin_task_id = task["devin_task_id"]
                 if status == "completed":
                     status = "prepared"
+            auto_pending = bool(
+                status == "prepared" and devin_task_id and task["auto_launch_devin"]
+            )
             conn.execute(
                 "UPDATE coder_queue SET status = ?, claim_token = NULL, "
-                "owner_pid = NULL, owner_start = NULL, "
+                "owner_pid = CASE WHEN ? THEN owner_pid ELSE NULL END, "
+                "owner_start = CASE WHEN ? THEN owner_start ELSE NULL END, "
+                "auto_launch_devin = CASE WHEN ? THEN auto_launch_devin ELSE 0 END, "
                 "result = ?, devin_task_id = ?, updated_at = ?, "
                 "devin_cancel_requested = CASE WHEN "
                 "(delete_requested = 1 OR status = 'cancel_requested') "
@@ -418,7 +465,8 @@ class CoderQueue:
                 "deleted_at = CASE WHEN delete_requested = 1 AND ? IS NULL "
                 "THEN ? ELSE deleted_at END WHERE id = ?",
                 (
-                    status, result[:2000], devin_task_id, time.time(),
+                    status, auto_pending, auto_pending, auto_pending, result[:2000],
+                    devin_task_id, time.time(),
                     devin_task_id, devin_task_id, time.time(), task_id,
                 ),
             )
@@ -430,7 +478,9 @@ class CoderQueue:
             updated = self._get(conn, task_id)
             assert updated is not None
             return updated
-    def begin_devin_launch(self, devin_task_id: str) -> str | None:
+    def begin_devin_launch(
+        self, devin_task_id: str, *, approved_coder_task_id: str | None = None
+    ) -> str | None:
         owner_pid = os.getpid()
         owner_start = _process_start(owner_pid)
         if owner_start is None:
@@ -441,6 +491,8 @@ class CoderQueue:
                 (devin_task_id,),
             ).fetchall()
             if not row:
+                if approved_coder_task_id is not None:
+                    raise ValueError("The approved Devin task is not linked")
                 if conn.execute(
                     "SELECT 1 FROM coder_queue WHERE status IN "
                     "('running', 'cancel_requested', 'interrupted') LIMIT 1"
@@ -450,38 +502,70 @@ class CoderQueue:
             if len(row) != 1:
                 raise ValueError("Devin task belongs to multiple Coder tasks")
             task = dict(row[0])
+            if approved_coder_task_id is not None and (
+                task["id"] != approved_coder_task_id or not task["auto_launch_devin"]
+            ):
+                raise ValueError("The Devin launch was not approved for this task")
             if (
                 task["status"] != "prepared"
                 or task["deleted_at"] is not None
                 or task["delete_requested"]
                 or task["devin_cancel_requested"]
                 or task["devin_launching"]
+                or task["devin_launch_uncertain"]
             ):
                 raise ValueError("The linked Coder task cannot launch Devin")
             conn.execute(
-                "UPDATE coder_queue SET devin_launching = 1, "
+                "UPDATE coder_queue SET devin_launching = 1, auto_launch_devin = 0, "
                 "devin_launch_uncertain = 0, devin_launch_owner_pid = ?, "
-                "devin_launch_owner_start = ?, updated_at = ? "
+                "devin_launch_owner_start = ?, owner_pid = NULL, owner_start = NULL, "
+                "updated_at = ? "
                 "WHERE id = ?",
                 (owner_pid, owner_start, time.time(), task["id"]),
             )
             return task["id"]
 
-    def end_devin_launch(self, task_id: str) -> dict:
+    def end_devin_launch(
+        self, task_id: str, *, error: str = "", clear_uncertain: bool = False
+    ) -> dict:
         with self._transaction() as conn:
             task = self._get(conn, task_id)
             if task is None or not task["devin_launching"]:
                 raise ValueError("No Devin launch is in progress")
             conn.execute(
                 "UPDATE coder_queue SET devin_launching = 0, "
-                "devin_launch_uncertain = 0, devin_launch_owner_pid = NULL, "
-                "devin_launch_owner_start = NULL, updated_at = ? "
+                "devin_launch_uncertain = CASE WHEN ? THEN 0 "
+                "ELSE devin_launch_uncertain END, devin_launch_owner_pid = NULL, "
+                "devin_launch_owner_start = NULL, "
+                "status = CASE WHEN ? != '' AND status = 'prepared' "
+                "AND devin_cancel_requested = 0 THEN 'failed' ELSE status END, "
+                "result = CASE WHEN ? != '' THEN ? ELSE result END, updated_at = ? "
                 "WHERE id = ?",
-                (time.time(), task_id),
+                (clear_uncertain, error, error, error[:2000], time.time(), task_id),
             )
             updated = self._get(conn, task_id)
             assert updated is not None
             return updated
+
+    def fail_unstarted_auto_launch(self, task_id: str, message: str) -> None:
+        with self._transaction() as conn:
+            conn.execute(
+                "UPDATE coder_queue SET status = 'failed', auto_launch_devin = 0, "
+                "owner_pid = NULL, owner_start = NULL, result = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'prepared' "
+                "AND auto_launch_devin = 1 AND devin_launching = 0 "
+                "AND devin_cancel_requested = 0 AND delete_requested = 0",
+                (message[:2000], time.time(), task_id),
+            )
+
+    def mark_auto_launch_uncertain(self, task_id: str, message: str) -> None:
+        with self._transaction() as conn:
+            conn.execute(
+                "UPDATE coder_queue SET devin_launch_uncertain = 1, "
+                "auto_launch_devin = 0, result = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'prepared' AND deleted_at IS NULL",
+                (message[:2000], time.time(), task_id),
+            )
 
     def mark_devin_launch_uncertain(self, task_id: str) -> dict:
         with self._transaction() as conn:
@@ -568,6 +652,7 @@ class CoderQueue:
             else:
                 conn.execute(
                     "UPDATE coder_queue SET status = ?, devin_cancel_requested = 0, "
+                    "auto_launch_devin = 0, owner_pid = NULL, owner_start = NULL, "
                     "cancel_error = '', updated_at = ?, deleted_at = "
                     "CASE WHEN delete_requested = 1 THEN ? ELSE deleted_at END "
                     "WHERE id = ?",

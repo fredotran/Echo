@@ -464,6 +464,7 @@ class ToolExecutor:
             voice_turn.get() is not None
             and tool_call.name == "managed_agent"
         )
+        prompt = None
         if voice_agent_mutation:
             check_voice_confirmation = getattr(
                 tool, "requires_voice_confirmation", None
@@ -498,7 +499,6 @@ class ToolExecutor:
                     ),
                     success=False,
                 )
-            prompt = None
             confirmation_prompt = getattr(tool, "confirmation_prompt", None)
             if callable(confirmation_prompt):
                 try:
@@ -541,14 +541,23 @@ class ToolExecutor:
         t0 = time.perf_counter()
         from openjarvis.core.request_context import (
             tool_call_id,
+            voice_coder_launch_confirmed,
             voice_managed_action_confirmed,
         )
 
         token = tool_call_id.set(tool_call.id)
         confirmation_token = voice_managed_action_confirmed.set(voice_agent_mutation)
+        launch_warning = getattr(tool, "coder_launch_warning", None)
+        launch_token = voice_coder_launch_confirmed.set(
+            bool(
+                voice_agent_mutation and launch_warning and prompt
+                and launch_warning in prompt
+            )
+        )
         try:
             future = _TOOL_RUNNER.submit(tool.execute, **params)
         finally:
+            voice_coder_launch_confirmed.reset(launch_token)
             voice_managed_action_confirmed.reset(confirmation_token)
             tool_call_id.reset(token)
         try:

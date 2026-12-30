@@ -799,6 +799,9 @@ class VoiceChannel(BaseChannel):
 
     def configure_coder_tasks(self, dispatcher: Any, manager: Any) -> None:
         self._tasks.configure_coder(dispatcher, manager)
+        self._managed_agent_hotwords = (
+            "Agent Coder, Agent Wolf, Agent Sherlock, Agent Devin, Devin"
+        )
 
     def coder_task_action(self, task_id: str, action: str) -> dict:
         return self._tasks.coder_action(task_id, action)
@@ -1868,6 +1871,16 @@ class VoiceChannel(BaseChannel):
         speech_cfg = self._get_config().speech
         language = (getattr(speech_cfg, "language", "") or "").strip()
         hotwords = (getattr(speech_cfg, "hotwords", "") or "").strip()
+        if getattr(stt, "supports_hotwords", False):
+            agent_hotwords = getattr(self, "_managed_agent_hotwords", "")
+            if agent_hotwords:
+                terms = [term.strip() for term in hotwords.split(",") if term.strip()]
+                seen = {term.casefold() for term in terms}
+                terms.extend(
+                    term for term in agent_hotwords.split(", ")
+                    if term.casefold() not in seen
+                )
+                hotwords = ", ".join(terms)
         transcribe_kwargs: Dict[str, Any] = {
             "format": "wav",
             "language": language or None,

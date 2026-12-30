@@ -132,9 +132,46 @@ class OrchestratorAgent(ToolUsingAgent):
         context: Optional[AgentContext] = None,
         **kwargs: Any,
     ) -> AgentResult:
+        from openjarvis.core.request_context import voice_turn
+
+        if (
+            voice_turn.get() is not None
+            and any(tool.spec.name == "managed_agent" for tool in self._tools)
+            and self._is_coder_list_request(input)
+        ):
+            self._emit_turn_start(input)
+            self._build_messages(input, context, system_prompt=self._system_prompt)
+            call = ToolCall(
+                id="voice_coder_list",
+                name="managed_agent",
+                arguments=json.dumps({"action": "list", "agent": "Agent Coder"}),
+            )
+            result = self._check_tool_allowed(call)
+            if result is None:
+                result = self._executor.execute(call)
+            self._emit_turn_end(turns=1, content_length=len(result.content))
+            return AgentResult(content=result.content, tool_results=[result], turns=1)
         if self._mode == "structured":
             return self._run_structured(input, context, **kwargs)
         return self._run_function_calling(input, context, **kwargs)
+
+    @staticmethod
+    def _is_coder_list_request(text: str) -> bool:
+        agent = r"(?:agent\s+)?coder"
+        tasks = r"(?:tasks|task\s+queue)"
+        pattern = (
+            rf"(?:"
+            rf"(?:list|show)(?:\s+me)?\s+"
+            rf"(?:(?:(?:all\s+)?(?:the\s+)?){tasks}\s+(?:for|of)\s+{agent}"
+            rf"|{agent}(?:'s|’s)?\s+{tasks})"
+            rf"|what\s+are\s+(?:{agent}(?:'s|’s)\s+{tasks}"
+            rf"|(?:the\s+)?{tasks}\s+(?:for|of)\s+{agent})"
+            rf")"
+        )
+        return (
+            re.fullmatch(pattern, text.strip().rstrip(".!?").strip(), re.I)
+            is not None
+        )
 
     # ------------------------------------------------------------------
     # Governance hook

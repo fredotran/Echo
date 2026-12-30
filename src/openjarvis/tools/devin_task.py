@@ -4,7 +4,8 @@ Safe counterpart to ``devin_launch``: it wraps the non-destructive parts
 of the ``devin-task`` workflow so a managed agent can do its whole job
 without ``shell_exec``. Starting a session stays exclusive to the
 confirmation-gated ``devin_launch`` tool — this module has no code path
-that reaches ``devin-task start`` or the ``devin`` binary itself.
+that reaches ``devin-task start`` or the ``devin`` binary itself. A Coder
+request may separately authorize its linked launch at delegation time.
 
 Read actions (``status``/``list``) return bounded task metadata — id,
 state, repo, exit code — and deliberately never surface raw session logs:
@@ -83,7 +84,8 @@ class DevinTaskTool(BaseTool):
                 "or all), 'list' (all tasks). Returns bounded state only — "
                 "never session logs. This tool can NEVER start a session — "
                 "launching is exclusively devin_launch's job, and it asks "
-                "for user confirmation first."
+                "for user confirmation first. 'Agent Devin' refers to Devin "
+                "CLI, not the managed agents Coder or DevinWatch."
             ),
             parameters={
                 "type": "object",

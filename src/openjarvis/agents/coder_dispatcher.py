@@ -16,10 +16,13 @@ logger = logging.getLogger(__name__)
 
 
 class CoderDispatcher:
-    def __init__(self, queue: CoderQueue, executor: Any, bus: Any) -> None:
+    def __init__(
+        self, queue: CoderQueue, executor: Any, bus: Any, *, system: Any = None
+    ) -> None:
         self.queue = queue
         self._executor = executor
         self._bus = bus
+        self._system = system
         self._cancel_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._closed = threading.Event()
@@ -161,6 +164,7 @@ class CoderDispatcher:
             raise
 
     def _cancel_devin(self, task_id: str) -> None:
+        settled = None
         try:
             from openjarvis.agents.devin_cancel import stop_devin_scope
             from openjarvis.tools.devin_launch import _read_meta, _task_dir, live_status
@@ -185,8 +189,8 @@ class CoderDispatcher:
                         "manual verification required"
                     )
                 stop_devin_scope(devin_id)
-                self.queue.end_devin_launch(task_id)
-                self.queue.settle_devin_cancel(task_id)
+                self.queue.end_devin_launch(task_id, clear_uncertain=True)
+                settled = self.queue.settle_devin_cancel(task_id)
                 return
             if state not in ("running", "prepared", "done", "failed", "crashed"):
                 raise RuntimeError(f"Devin state is uncertain: {state}")
@@ -196,7 +200,7 @@ class CoderDispatcher:
             outcome = {
                 "done": "completed", "failed": "failed", "crashed": "failed"
             }.get(state, "cancelled")
-            self.queue.settle_devin_cancel(task_id, status=outcome)
+            settled = self.queue.settle_devin_cancel(task_id, status=outcome)
         except Exception as exc:
             logger.warning("Could not confirm Devin cancellation: %s", exc)
             try:
@@ -210,6 +214,11 @@ class CoderDispatcher:
                 self._cancel_again.discard(task_id)
             if retry:
                 self.wake_devin_cancel(task_id)
+            if settled is not None and not settled["devin_cancel_requested"]:
+                try:
+                    self.wake(settled["agent_id"])
+                except Exception:
+                    logger.exception("Could not resume the Coder queue")
             self._maybe_close()
 
     def _drain(self, agent_id: str) -> None:
@@ -261,27 +270,114 @@ class CoderDispatcher:
                     status, content, devin_id = "failed", "No result returned", None
                 else:
                     devin_id = _prepared_devin_id(result)
-                    status = "prepared" if devin_id else "completed"
-                    content = result.content
+                    if task["auto_launch_devin"] and not devin_id:
+                        status = "failed"
+                        content = (
+                            "Coder did not prepare an Agent Devin task. "
+                            f"{result.content}"
+                        )
+                    else:
+                        status = "prepared" if devin_id else "completed"
+                        content = result.content
                 finished = self.queue.finish(
                     task_id, token, status, result=content, devin_task_id=devin_id
                 )
                 if finished["devin_cancel_requested"]:
                     self.wake_devin_cancel(task_id)
+                elif (
+                    finished["status"] == "prepared"
+                    and finished["auto_launch_devin"]
+                    and finished["devin_task_id"]
+                ):
+                    self._launch_approved_devin(finished)
             except Exception:
                 # The worker may have left external effects in progress. Keep
                 # the claim held instead of retrying or reporting completion.
                 logger.exception("Coder task ended in an uncertain state")
                 try:
-                    self.queue.interrupt(
-                        task_id, token, "Execution ended in an uncertain state"
-                    )
+                    current = self.queue.get(task_id)
+                    if current is not None and current["claim_token"] == token:
+                        self.queue.interrupt(
+                            task_id, token, "Execution ended in an uncertain state"
+                        )
+                    elif current is not None and current["status"] == "prepared":
+                        if (
+                            current["auto_launch_devin"]
+                            and not current["devin_launching"]
+                        ):
+                            self.queue.fail_unstarted_auto_launch(
+                                task_id, "Agent Devin launch could not be initiated."
+                            )
+                        else:
+                            self.queue.mark_auto_launch_uncertain(
+                                task_id, "Agent Devin launch outcome is uncertain."
+                            )
                 except Exception:
                     logger.exception("Could not record uncertain Coder task")
                 return
             finally:
                 with self._state_lock:
                     self._active.pop(task_id, None)
+
+    def _launch_approved_devin(self, task: dict) -> None:
+        from openjarvis.core.request_context import (
+            CoderLaunchApproval,
+            coder_launch_approval,
+        )
+        from openjarvis.core.types import ToolCall
+        from openjarvis.tools._stubs import ToolExecutor
+        from openjarvis.tools.devin_launch import DevinLaunchTool
+
+        system = self._system
+        launch = next(
+            (
+                tool for tool in getattr(system, "tools", [])
+                if isinstance(tool, DevinLaunchTool)
+                and getattr(tool, "_system", None) is system
+            ),
+            None,
+        )
+        if launch is None:
+            self.queue.fail_unstarted_auto_launch(
+                task["id"], "Agent Devin launch is unavailable; no session was started."
+            )
+            return
+        security = getattr(getattr(system, "config", None), "security", None)
+        executor = ToolExecutor(
+            [launch],
+            self._bus,
+            interactive=True,
+            confirm_callback=lambda prompt: True,
+            confirm_tools=getattr(security, "confirm_tools", None),
+            capability_policy=getattr(system, "capability_policy", None),
+            agent_id=task["agent_id"],
+            boundary_guard=getattr(system, "boundary_guard", None),
+            rate_limiter=getattr(system, "rate_limiter", None),
+        )
+        approval = coder_launch_approval.set(
+            CoderLaunchApproval(
+                task["id"], task["devin_task_id"],
+                self._state_lock, self._closed.is_set,
+            )
+        )
+        try:
+            result = executor.execute(ToolCall(
+                id=f"coder_launch_{task['id']}",
+                name="devin_launch",
+                arguments=json.dumps({"task_id": task["devin_task_id"]}),
+            ))
+        finally:
+            coder_launch_approval.reset(approval)
+        if not result.success:
+            if result.content.startswith("Tool 'devin_launch' timed out"):
+                self.queue.mark_auto_launch_uncertain(
+                    task["id"], "Agent Devin launch outcome is uncertain; inspect it."
+                )
+                executor.wait_for_timed_out_tools()
+            else:
+                self.queue.fail_unstarted_auto_launch(
+                    task["id"], f"Agent Devin launch failed: {result.content}"
+                )
 
 
 def _prepared_devin_id(result: Any) -> str | None:
