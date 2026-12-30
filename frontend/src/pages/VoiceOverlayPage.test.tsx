@@ -97,10 +97,15 @@ describe('voice overlay', () => {
     }
   });
 
-  it('exposes a visible resize handle', () => {
-    const markup = renderToStaticMarkup(<VoiceOverlay status={snapshot} />);
-    expect(markup).toContain('aria-label="Resize overlay"');
-    expect(markup).toContain('Drag to resize');
-    expect(markup).toContain('voice-resize-handle');
+  it('exposes a size toggle reflecting the current tier', () => {
+    const compact = renderToStaticMarkup(<VoiceOverlay status={snapshot} tier="compact" />);
+    expect(compact).toContain('aria-label="Expand overlay"');
+    expect(compact).toContain('Switch to the large dashboard size');
+    expect(compact).toContain('voice-size-toggle');
+
+    const expanded = renderToStaticMarkup(<VoiceOverlay status={snapshot} tier="immersive" />);
+    expect(expanded).toContain('aria-label="Shrink overlay"');
+    expect(expanded).toContain('Back to the compact size');
+    expect(expanded).toContain('voice-size-toggle');
   });
 });

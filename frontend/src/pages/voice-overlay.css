@@ -190,16 +190,16 @@ html.voice-window, html.voice-window body, html.voice-window #root {
 .tier-immersive .voice-quick-action { min-height: 40px; font-size: 12px; }
 .tier-immersive .voice-privacy-note { font-size: 12px; }
 
-.voice-resize-handle {
+.voice-size-toggle {
   position: absolute; z-index: 5; right: 22px; bottom: 18px; display: grid; place-items: center;
   width: 30px; height: 30px; padding: 5px; border: 0; border-radius: 8px;
-  background: transparent; color: var(--accent); cursor: nwse-resize; opacity: .42;
+  background: transparent; color: var(--accent); cursor: pointer; opacity: .42;
 }
-.tier-wide .voice-resize-handle, .tier-immersive .voice-resize-handle { right: 14px; bottom: 12px; }
-.voice-resize-handle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-width: 1.6; }
-.voice-resize-handle:hover, .voice-resize-handle:focus-visible { background: #d7efff18; opacity: 1; }
-.voice-resize-handle:focus-visible { outline: 2px solid var(--accent); }
-.voice-resize-handle:disabled { opacity: .14; cursor: not-allowed; }
+.tier-wide .voice-size-toggle, .tier-immersive .voice-size-toggle { right: 14px; bottom: 12px; }
+.voice-size-toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
+.voice-size-toggle:hover, .voice-size-toggle:focus-visible { background: #d7efff18; opacity: 1; }
+.voice-size-toggle:focus-visible { outline: 2px solid var(--accent); }
+.voice-size-toggle:disabled { opacity: .14; cursor: not-allowed; }
 
 @keyframes voice-panel-in { from { opacity: 0; transform: translateY(5px); } }
 .voice-brand, .voice-content { scrollbar-width: thin; scrollbar-color: #82d8e688 transparent; }

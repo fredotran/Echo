@@ -1,7 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
+import { LogicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useState, type MouseEvent } from 'react';
 import { isTauri } from '../lib/api';
+import { COMPACT_OVERLAY_SIZE, EXPANDED_OVERLAY_SIZE } from './overlay-tier';
 
 export function useOverlayWindow() {
   const [windowError, setWindowError] = useState<string | null>(null);
@@ -34,17 +36,15 @@ export function useOverlayWindow() {
     void run('move', () => getCurrentWindow().startDragging());
   };
 
-  const startResize = (event: MouseEvent<HTMLElement>) => {
-    if (!isTauri() || event.button !== 0 || event.buttons !== 1) return;
-    event.preventDefault();
-    event.stopPropagation();
-    void run('resize', () => getCurrentWindow().startResizeDragging('SouthEast'));
+  const setOverlaySize = (expanded: boolean) => {
+    const preset = expanded ? EXPANDED_OVERLAY_SIZE : COMPACT_OVERLAY_SIZE;
+    void run('resize', () => getCurrentWindow().setSize(new LogicalSize(preset.width, preset.height)));
   };
 
   return {
     windowError,
     startDrag,
-    startResize,
+    setOverlaySize,
     minimize: () => run('minimize', () => getCurrentWindow().minimize()),
     close: () => run('close', () => invoke('close_overlay')),
     toggle: (label: 'debug' | 'tasks') => run('toggle', () => invoke('toggle_overlay', { label })),

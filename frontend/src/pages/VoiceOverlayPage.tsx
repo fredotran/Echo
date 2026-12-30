@@ -163,7 +163,7 @@ export function VoiceOverlay({ status, tier: requestedTier }: { status: DisplayS
   const [interrupted, setInterrupted] = useState(false);
   const detectedTier = useOverlayTier();
   const tier = requestedTier ?? detectedTier;
-  const { windowError, minimize, close, toggle, startDrag, startResize } = useOverlayWindow();
+  const { windowError, minimize, close, toggle, startDrag, setOverlaySize } = useOverlayWindow();
   useEffect(() => {
     const bargeIn = previous.current === 'speaking' && status.state === 'listening';
     previous.current = status.state;
@@ -200,13 +200,17 @@ export function VoiceOverlay({ status, tier: requestedTier }: { status: DisplayS
       </section>
       <button
         type="button"
-        className="voice-resize-handle"
-        aria-label="Resize overlay"
-        title="Drag to resize"
+        className="voice-size-toggle"
+        aria-label={tier === 'compact' ? 'Expand overlay' : 'Shrink overlay'}
+        title={tier === 'compact' ? 'Switch to the large dashboard size' : 'Back to the compact size'}
         disabled={!isTauri()}
-        onMouseDown={startResize}
+        onClick={() => setOverlaySize(tier === 'compact')}
       >
-        <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M15 3 3 15M15 8 8 15M15 13l-2 2" /></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          {tier === 'compact'
+            ? <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7 7" />
+            : <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7 7" />}
+        </svg>
       </button>
       {windowError && <p className="voice-window-error" role="alert">{windowError}</p>}
     </main>

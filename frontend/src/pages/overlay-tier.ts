@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 
 export type OverlayTier = 'compact' | 'comfort' | 'wide' | 'immersive';
 
+export const COMPACT_OVERLAY_SIZE = { width: 280, height: 200 } as const;
+export const EXPANDED_OVERLAY_SIZE = { width: 980, height: 600 } as const;
+
 const tiers: OverlayTier[] = ['compact', 'comfort', 'wide', 'immersive'];
 
 export function overlayTierForSize(width: number, height: number): OverlayTier {
