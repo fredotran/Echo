@@ -208,9 +208,9 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 | **Scheduler** | `resume_scheduled_task` | Resume a paused scheduled task |
 | **Scheduler** | `cancel_scheduled_task` | Cancel a scheduled task permanently |
 | **Integration** | `mcp_adapter` | Bridge to external MCP tool servers (see [External MCP Servers](mcp-external-servers.md)) |
-| **Agents** | `managed_agent` | Delegate a task to a managed agent (`run`) or report its state and findings (`status`) — see [Voice Assistant](voice-assistant.md#delegating-to-managed-agents) |
-| **Agents** | `devin_launch` | Launch a prepared Devin CLI coding session (bypass permissions) — confirmation-gated, see [Voice Assistant](voice-assistant.md#delegating-to-managed-agents) |
-| **Agents** | `devin_task` | Prepare/inspect Devin tasks (`prepare`, `status`, `list`, `tail`) — can never start a session |
+| **Agents** | `managed_agent` | Run or inspect managed agents; voice Coder tasks also support `list`, task `status`, `cancel`, `delete` and `resolve` — see [Voice Assistant](voice-assistant.md#delegating-to-managed-agents) |
+| **Agents** | `devin_launch` | Launch a prepared Devin session in bypass mode; a direct launch requires confirmation, while an approved Coder voice request authorizes its linked launch |
+| **Agents** | `devin_task` | Prepare or inspect Devin tasks (`prepare`, `status`, `list`) through an external wrapper; cannot start a session |
 
 ---
 

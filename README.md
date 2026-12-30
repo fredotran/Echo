@@ -1,12 +1,12 @@
 # Projet Echo — Hydro Voice Assistant
 
-OpenJarvis plus a fully local, hands-free voice assistant. Say **"Hydro"**
-once and it greets you, then stays in conversation — say **"hydro out"**
-when you're done and it says farewell and exits. Voice turns run through
-the tool-calling orchestrator, so Hydro can also *act*: read files and git
-state, search the web, query the knowledge base, remember things — and
-delegate whole tasks to managed agents, including bypass-mode Devin CLI
-coding sessions.
+Echo builds on OpenJarvis and adds **Hydro**, a hands-free voice assistant.
+With a local wake-word model, local STT, a local language model and local
+TTS configured, voice processing runs on the machine. Tools can still access
+the network, and Devin's model calls run remotely. With `always_listening`
+enabled, say **"Hydro"** once and continue the conversation; configure
+`exit_phrase = "hydro out"` to stop by voice. Hydro can use enabled tools
+and delegate work to managed agents.
 
 - [Quick start](#quick-start)
 - [What you can say](#what-you-can-say)
@@ -17,26 +17,33 @@ coding sessions.
 
 ## Quick start
 
+From an Echo source checkout, install the speech and voice extras, configure
+a local model and wake-word model, then run:
+
 ```bash
-jarvis hydro            # start the assistant — say "hydro out" or Ctrl+C to stop
-jarvis hydro --check    # verify mic / wake word / STT / TTS health first
+uv sync --extra speech --extra voice
+uv run jarvis hydro --check     # check the microphone, wake word, STT and TTS
+uv run jarvis hydro             # Ctrl+C to stop; voice exit is configurable
 ```
 
-The first wake-word detection of a session is answered with a random
-greeting. With `always_listening` you only need the name once — after
-that, any sustained speech opens a turn.
+See the [voice guide](docs/user-guide/voice-assistant.md) for system
+dependencies, model setup, configuration and overlay build instructions.
+The upstream installation instructions below install OpenJarvis, not
+necessarily this Echo checkout or its Hydro additions.
 
 ## What you can say
 
 | You say | What happens |
 |---|---|
-| *"Hydro"* | Random greeting, then conversation stays open |
-| *"what does this project do?"* | Answers from the repo layout and README already in its context — no tool calls needed |
-| *"write a Python function that sorts a list of dictionaries"* | Asks where to put it — answer *"the tools folder"* or *"two"* and the file lands in `src/openjarvis/tools/` |
-| *"ask Coder to fix the date parsing bug in Echo"* | Coder explores the repo, prepares a Devin task and reports its id |
-| *"launch it"* → *"yes"* | `devin_launch` names the repo and task aloud; your *yes* starts the session |
-| *"ok stop"* / *"wait a minute"* | Barge-in cuts the current reply short, acknowledged with a quick *"yes, sir?"* |
-| *"hydro out"* | Random farewell, microphone muted, clean shutdown |
+| *"Hydro"* | Wakes Hydro; a greeting and continuous listening are configurable |
+| *"What does this project do?"* | Answers using the available project context and enabled tools |
+| *"Ask Agent Coder to fix the date parsing bug in Echo"* | Asks once to approve preparation and a bypass-mode Agent Devin launch |
+| *"Ask Agent Coder to prepare the task only; do not start Agent Devin"* | Asks to approve preparation without launching Devin |
+| *"List Agent Coder's tasks"* | Lists recent Coder tasks without creating a new one |
+| *"Cancel Agent Coder task …"* / *"Delete Agent Coder task …"* | Requests confirmation for the identified task |
+| *"Resolve Agent Coder task …"* | After manual verification and confirmation, releases an uncertain task as failed |
+| *"ok stop"* / *"wait a minute"* | Interrupts playback when configured as a barge-in phrase |
+| *"hydro out"* | Stops Hydro when configured as the exit phrase |
 
 ## How it works
 
@@ -44,7 +51,7 @@ that, any sustained speech opens a turn.
 |---|---|
 | **Wake word** | `Hydro`, detected locally with livekit-wakeword (ONNX) |
 | **Ears** | sherpa-onnx Parakeet TDT transcription on CPU (Faster-Whisper as alternative) |
-| **Brain** | Local models only, no cloud calls — ordered `fallback_models` chains and idle preloading so the first reply doesn't pay model-load time. Code-looking requests escalate to `model_code` with a larger token budget |
+| **Brain** | Configurable language model and tool-calling agent; a local-only configuration can use ordered `fallback_models` and idle preloading |
 | **Voice** | Kyutai Pocket TTS on CPU, per-sentence streaming with lookahead — the next sentence is synthesized while the current one plays |
 | **Hands** | Whitelisted tools (file/git reads, web search, memory, knowledge, PDF, speech) plus voice-confirmed delegation gates — see below |
 
@@ -61,29 +68,35 @@ Two context behaviors worth knowing:
 ## Delegating code work to Devin CLI
 
 ```
-you ── "hydro, ask coder to fix the login bug in Echo"
+you ── "Ask Agent Coder to fix the login bug in Echo"
   │
   ▼
-Hydro ── delegates to Coder (managed_agent — voice-confirmed)
+Hydro ── asks once to approve preparation and Agent Devin in bypass mode
   │
   ▼
-Coder ── explores the repo, writes the brief, runs devin_task prepare
-  │        (no shell access — it can only prepare, never launch)
+Coder queue ── persists the request; Hydro returns to conversation
   ▼
-you ── "launch it" ── devin_launch repeats repo + task aloud ── "yes"
+Coder ── prepares a linked task via devin_task (no direct shell in queue ticks)
   │
   ▼
-devin -p ── runs in a systemd scope capped in CPU/RAM/processes (max 2)
+dispatcher ── starts only the linked Devin task using that approval
   │
   ▼
-DevinWatch ── polls the task state and reports the outcome
+Agent Devin ── runs asynchronously; follow status by voice or overlay
 ```
 
-The managed agents behind the pipeline:
+The FIFO queue processes one Coder request at a time; it does not wait for
+an already launched Devin session to finish before preparing the next task.
+Cancellation is cooperative and deletion does not remove files or worktrees.
+For uncertain work, verify all associated processes and external effects
+before confirming **Resolve**. Details:
+[Coder task queue](docs/user-guide/voice-assistant.md#coder-task-queue).
+
+The managed agents behind the pipeline, when configured:
 
 | Agent | Job |
 |---|---|
-| **Coder** | Explores repos and prepares Devin task briefs through `devin_task` (`prepare`/`status`/`list` — no shell, no way to launch) |
+| **Coder** | Prepares Devin task briefs through `devin_task`; an approved queue request can launch the linked task |
 | **DevinWatch** | Polls task state and reports finished, failed or stalled sessions |
 | **Sherlock** | Research over the indexed knowledge base |
 | **Wolf** | Web monitoring and data collection |
@@ -91,20 +104,18 @@ The managed agents behind the pipeline:
 
 ## Security posture
 
-- **Confirmation gates** — `managed_agent` and `devin_launch` ask aloud
-  before acting; background agent ticks fail closed and can never trigger
-  them.
-- **No shell for agents** — Coder and DevinWatch do their whole job
-  through purpose-built tools, so a prompt-injected tick can't run
-  arbitrary commands or self-launch sessions.
-- **RBAC** — a deny-by-default capability policy confines every agent to
-  exactly its own tools.
-- **Bounded sessions** — each Devin session runs in a `systemd-run --user`
-  scope capped in CPU, memory, swap, IO weight and process count, at most
-  two concurrent.
-- **Protected control plane** — task state lives in
-  `~/.openjarvis/devin-tasks`, outside the paths agents may write, and the
-  brief's SHA-256 is verified again at launch.
+- **Voice is not authentication.** Anyone within earshot may confirm an
+  action; transcription and intent recognition can be wrong.
+- **One approval has consequences.** A Coder voice request normally approves
+  an autonomous, bypass-mode Devin launch. Request preparation only to avoid it.
+- **Tool permissions matter.** Queued Coder ticks reject shell tools;
+  other managed agents use their configured tools and security policy.
+- **External wrapper.** The `devin-task` executable is not included in this
+  repository. Its installation, resource limits and isolation must be reviewed
+  separately; worktrees and guard hooks are not a security sandbox.
+- **Local overlay privacy.** Read-only status, task and transcript endpoints
+  are accessible to other local processes; task mutations require a token
+  and trusted overlay origin.
 - **Single instance** — a second `jarvis hydro` exits cleanly instead of
   doubling the audio.
 

@@ -16,11 +16,12 @@ Build personal AI that runs on your hardware. Cloud APIs are optional.
 
 !!! success "Projet Echo — the Hydro voice assistant"
     This site documents **Projet Echo**: OpenJarvis plus **Hydro**, a fully
-    local, hands-free voice assistant — say the wake word and it listens,
-    thinks and answers out loud, with tool access and managed-agent
-    delegation. Start at [Projet Echo](echo/index.md) or run
-    `jarvis hydro`. Everything below documents the **OpenJarvis** base that
-    Echo inherits.
+    hands-free voice assistant — say the wake word and it listens, thinks and
+    answers out loud, with configurable tools and managed-agent delegation.
+    Speech and inference can run locally; networked tools and Devin may
+    communicate externally. Start at [Projet Echo](echo/index.md) and its
+    [voice guide](user-guide/voice-assistant.md). Everything below documents
+    the **OpenJarvis** base on which Echo builds.
 
 <div class="grid cards" markdown>
 

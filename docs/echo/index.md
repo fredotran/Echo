@@ -1,40 +1,44 @@
 ---
 title: Projet Echo
-description: OpenJarvis plus Hydro — a fully local, hands-free voice assistant
+description: OpenJarvis plus Hydro — a configurable, hands-free voice assistant
 ---
 
 # Projet Echo
 
 **Projet Echo** is the name of this OpenJarvis derivative: the upstream
-framework plus **Hydro**, a fully local, hands-free voice assistant. Where
+framework plus **Hydro**, a hands-free voice assistant. Where
 OpenJarvis (the upstream project, kept here as the *legacy* base) gives you
 agents, tools, memory and channels, Echo adds a wake-word listener that turns
 your machine into something you can simply *talk to*.
 
-Everything runs on-device: wake word detection, speech-to-text, the language
-model and text-to-speech are all local. No audio ever leaves the machine.
+Wake word detection, speech-to-text, the language model and text-to-speech
+can all run locally. This depends on the configured backends: tools such as
+web search can access the network, and Devin's model calls run remotely.
+The voice channel does not persist raw microphone audio.
 
 ```text
 microphone (16 kHz)
-  → wake word "Hydro" (livekit-wakeword, local ONNX) — once per session
+  → wake word "Hydro" (livekit-wakeword, local ONNX)
   → utterance capture until silence (+ preroll, VAD)
-  → Parakeet TDT transcription, sherpa-onnx (local, CPU)
+  → configured local STT (for example Parakeet TDT with sherpa-onnx)
   → JarvisSystem / orchestrator agent / tools / memory
   → LLM reply streamed sentence by sentence
   → Pocket TTS synthesis (local, lookahead pipeline)
-  → speaker   (barge-in phrases cut playback; "hydro out" exits)
+  → speaker   (optional barge-in and voice exit)
 ```
 
 ## Quickstart
 
 ```bash
-jarvis hydro            # start the assistant — say "hydro" once, "hydro out" to quit
-jarvis hydro --check    # verify mic / wake word / STT / TTS health
+uv sync --extra speech --extra voice
+uv run jarvis hydro --check    # verify mic / wake word / STT / TTS health
+uv run jarvis hydro            # Ctrl+C to quit; voice exit is configurable
 ```
 
-Voice turns are handled by the configured channel agent — `orchestrator` in
-the Echo setup — so Hydro can use the same tools as `jarvis ask`: shell
-commands, file I/O, web search, memory, knowledge base, and more. Full setup
+Configure a wake-word model, STT, TTS, an inference engine and
+`channel.default_agent`. An `orchestrator` with enabled tools can use file
+I/O, web search, memory and other permitted tools. Review the tool whitelist
+and security policy before allowing write or shell access. Full setup
 and tuning details live in the
 [Voice Assistant](../user-guide/voice-assistant.md) user guide.
 
@@ -43,8 +47,8 @@ and tuning details live in the
 - **Answer out loud** — persona-driven replies (see
   `~/.openjarvis/personas/hydro/SOUL.md`), streamed sentence by sentence so
   speech starts before the reply is complete.
-- **Act, not just talk** — the voice agent runs the tool-calling loop, so
-  "Hydro, what's in ~/Downloads" or "run the tests" actually executes.
+- **Act, not just talk** — a tool-using voice agent can inspect files or
+  perform other actions when the necessary tools and permissions are enabled.
 - **Delegate to managed agents** — the `managed_agent` tool lets Hydro hand a
   task to a persistent agent in `agents.db` and report back its findings.
 - **Greet, then just talk** — say "Hydro" and `startup_greeting` answers
@@ -67,19 +71,26 @@ by the scheduler, `jarvis agents`, the HTTP API, or by voice through
 |-------|------|------|
 | **Sherlock** | `deep_research` | Deep research over the personal knowledge base, with citations |
 | **Wolf** | `monitor_operative` | Standing research monitor (news, papers) on assigned topics |
-| **Coder** | `monitor_operative` | Code review / repository monitoring agent |
+| **Coder** | `monitor_operative` | Prepares coding tasks; approved voice requests can start their linked Devin session |
+| **DevinWatch** | `monitor_operative` | Reports on Devin task state, when configured |
 | **Morning** | `morning_digest` | On-demand daily briefing (world news, weather — same sources as `[digest]`) |
 
-Ask Hydro e.g. *"ask Sherlock to look into …"*, *"what's Wolf's status"*,
-or *"Morning, run the briefing"*. `managed_agent` supports `run` (send a
-task, tick in background) and `status` (state + latest findings). See the
+Ask Hydro e.g. *"Ask Agent Sherlock to look into …"* or *"What's Agent Wolf's
+status?"* These named agents must exist in the local configuration.
+`managed_agent` supports `run` and `status`; voice Coder tasks additionally
+support `list`, `cancel`, `delete` and `resolve`. A persistent FIFO queue
+tracks Coder requests, while Hydro returns to conversation. By default, one
+spoken confirmation approves both preparation and an autonomous bypass-mode
+Agent Devin launch; explicitly request preparation only to prevent launch.
+Cancellation is cooperative, and deletion preserves files and worktrees.
+See the
 [Voice Assistant](../user-guide/voice-assistant.md#delegating-to-managed-agents)
 user guide for details.
 
 ## Configuration map
 
-Everything Echo-specific lives under `~/.openjarvis/` (honors
-`$OPENJARVIS_HOME` / `$XDG_DATA_HOME`):
+The usual local configuration and data locations under `~/.openjarvis/`
+include:
 
 | Path | Role |
 |------|------|
@@ -88,10 +99,15 @@ Everything Echo-specific lives under `~/.openjarvis/` (honors
 | `prompts/personas/hydro.md` | Persona used by the Morning briefing agent |
 | `wake_words/hydro.onnx` | Trained wake-word model (livekit-wakeword) |
 | `agents.db` | Managed agents (Sherlock, Wolf, Coder, Morning, …) |
+| `hydro-ui.json` / `hydro-ui-token-<port>` | Overlay discovery and per-instance mutation token |
+| `devin-tasks/` | Default task directory used by the external Devin wrapper |
 | `digest.db` / `digests/` | Generated briefings and their audio |
 
-`jarvis hydro --check` diagnoses the whole chain (wake word backend, STT
-model, TTS backend, microphone).
+The Coder queue is stored in the managed-agent database. The `devin-task`
+wrapper is external to this repository; its path can be set with
+`DEVIN_TASK_BIN`, and `DEVIN_TASKS_ROOT` selects the task directory.
+`jarvis hydro --check` checks the wake word backend, STT, TTS and microphone;
+it does not verify Devin, tool permissions or a complete coding session.
 
 ## Echo vs OpenJarvis (legacy)
 
@@ -100,4 +116,4 @@ channels and the evaluation stack are upstream. Echo's additions are layered
 on top — the `voice` channel (`jarvis hydro`), the `managed_agent` tool,
 managed-agent constructor wiring for digest settings, and the documentation
 on this site. When a page below does not mention Hydro, it documents the
-OpenJarvis base that Echo inherits unchanged.
+OpenJarvis base on which Echo builds.

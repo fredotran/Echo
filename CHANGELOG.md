@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to OpenJarvis are documented in this file.
+Notable changes to Echo, Hydro and the OpenJarvis base are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
@@ -10,9 +10,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-**Projet Echo — Hydro voice assistant.** This tree ships a fully local,
-hands-free voice assistant: `jarvis hydro` runs a wake-word listener
-("Hydro", livekit-wakeword ONNX) feeding Faster-Whisper STT and Kokoro/Pocket
+**Coder voice queue and task controls.** Hydro stores approved voice Coder
+requests individually in a persistent FIFO queue and returns to conversation
+after dispatch. One explicit confirmation normally covers preparation and
+the linked bypass-mode Agent Devin launch; preparation-only requests do not
+launch it. Voice and the tasks overlay can list, cancel and delete Coder
+tasks. Cancellation is cooperative; deletion preserves files and worktrees.
+Interrupted work or an uncertain launch is not retried automatically: after
+the user verifies all associated work has stopped, **Resolve** records an
+unknown outcome as failed and unblocks the queue. The overlay's read-only
+loopback endpoints remain accessible to local processes; task mutations
+require a per-instance token and a trusted overlay origin.
+
+**Agent names.** Voice requests can refer to Agent Coder, Agent Wolf, Agent
+Sherlock and Agent Devin. Explicit requests to list Agent Coder's tasks use a
+read-only queue path; speech recognition can still mishear names, especially
+with Sherpa/Parakeet, which does not use vocabulary hints.
+
+**Projet Echo — Hydro voice assistant.** This tree supports a hands-free
+voice assistant with locally configured speech: `jarvis hydro` runs a
+wake-word listener ("Hydro", livekit-wakeword ONNX) feeding
+Faster-Whisper or sherpa-onnx STT and Kokoro/Pocket
 TTS, with barge-in, a follow-up window and VAD filtering. Voice turns route
 through `channel.default_agent` (orchestrator), so the assistant can use the
 full `[tools] enabled` whitelist — and a new `managed_agent` tool lets it
@@ -27,13 +45,14 @@ dropped by the bare-constructor fallback. Setting
 confirmation-gated tools (`shell_exec`, `git_commit`, …) on turns without a
 confirmation callback and on delegated ticks.
 
-**Devin CLI delegation pipeline.** A new `devin_launch` tool starts prepared
+**Devin CLI delegation pipeline.** The `devin_launch` tool starts prepared
 Devin coding sessions (`devin -p --permission-mode dangerous`) from a task
 id staged by `devin-task prepare` — typically produced by the Coder managed
 agent, with DevinWatch polling `~/.openjarvis/devin-tasks/` for outcomes. The tool
 sets `requires_confirmation` and is meant to sit in
-`[security] confirm_tools`, so only an interactive voice/TTY turn can launch
-bypass-mode sessions while background ticks fail closed. It refuses task ids
+`[security] confirm_tools`. Direct launches require interactive confirmation;
+the Coder dispatcher can use an earlier explicit voice approval for its one
+linked task, while other background launches fail closed. It refuses task ids
 that are unknown, malformed, or no longer in `prepared` state, and speaks a
 custom confirmation prompt naming the target repo.
 
@@ -43,13 +62,14 @@ disables it). Delegated tasks appear as pop-ups when they start, need spoken
 confirmation, finish or fail; separate windows list all tasks
 (`--tasks-overlay`) and live transcripts (`--debug-overlay`). They read an
 unauthenticated loopback endpoint (`[channel.voice] ui_port`, default 8010).
-The executable is built from `frontend/hydro-overlay`.
+The executable is built from `frontend/hydro-overlay`. Coder task mutations
+use a token and trusted origin rather than the unauthenticated read endpoints.
 
-**Delegated-session hardening.** Dangerous-mode Devin sessions no longer run
-in the main checkout: `devin-task start` creates a GitButler linked worktree
-on a dedicated `devin/<id>` branch, so the user's and other agents'
-uncommitted work is structurally out of reach and commits mechanically land
-on the task branch (`but commit -b` is refused inside worktrees). The session
+**Delegated-session hardening.** In the original deployment, the external
+`devin-task` wrapper starts dangerous-mode Devin sessions in a GitButler
+linked worktree on a dedicated `devin/<id>` branch, separating its working
+tree from uncommitted changes in the main checkout (`but commit -b` is
+refused inside worktrees). The session
 environment carries `DEVIN_TASK_ID`/`DEVIN_TASK_WORKTREE`, which activates
 the `devin-task-guard` PreToolUse hook — it blocks pushes, plain-git writes,
 destructive GitButler commands and out-of-worktree file writes for delegated
@@ -60,7 +80,9 @@ wrapper controls: a per-repo concurrency cap (`DEVIN_MAX_PER_REPO`), refs
 snapshots at launch with `devin-task verify <id>` to detect any branch
 moved or deleted outside the task's own, and `devin-task collect <id>` which
 removes the worktree only after surfacing uncommitted residue
-(`but worktree remove` refuses to drop it silently).
+(`but worktree remove` refuses to drop it silently). This wrapper and its
+guard hook are not included in this repository; their presence and behavior
+depend on the local installation and are not an OS sandbox.
 
 **Proactive voice announcements.** `jarvis hydro` now serves a localhost-only
 HTTP endpoint (`announce_port`, default 8377) that speaks POSTed text
@@ -390,15 +412,15 @@ fire at real sentence boundaries.
 
 **Coder prepares Devin tasks without a shell.** Two new tools let managed
 agents drop `shell_exec` entirely: `devin_task` wraps the non-destructive
-`devin-task` subcommands (`prepare`, `status`, `list`, `tail` — it has no
+`devin-task` subcommands (`prepare`, `status`, `list` — it has no
 code path that can start a session; that stays exclusive to the
 confirmation-gated `devin_launch`), and `file_list` provides a bounded,
 `allowed_dirs`-scoped directory listing so repo exploration no longer
 needs `ls`/`find`. `devin_task` requires `file:write`; `file_list`
 requires `file:read`.
 
-**Devin sessions are concurrency-capped.** `devin-task
-start` now refuses launches beyond `DEVIN_MAX_RUNNING` (default 2)
+**Devin sessions are concurrency-capped in the original deployment.** Its
+external `devin-task start` wrapper refuses launches beyond `DEVIN_MAX_RUNNING` (default 2)
 concurrent sessions under an `flock` — each session holds a systemd scope
 with its own CPUQuota/MemoryMax, so unbounded parallelism could recreate
 the memory pressure the caps prevent. Sessions get `TasksMax=512`

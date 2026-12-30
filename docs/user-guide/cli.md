@@ -470,12 +470,25 @@ loop: wake word → local transcription → agent → spoken reply. See
 jarvis hydro                  # start the assistant — "hydro out" (if configured) or Ctrl+C to stop
 jarvis hydro --check          # verify wake word / STT / TTS / microphone
 jarvis hydro --agent simple   # override the voice-turn agent
+jarvis hydro --tasks-overlay  # open the task list at startup
+jarvis hydro --debug-overlay  # open the live transcript at startup
+jarvis hydro --no-overlay     # run without the graphical overlay
+jarvis hydro --ui-port 8011   # choose the first loopback status port to try
 ```
 
 | Option              | Type   | Default                    | Description                              |
 |---------------------|--------|----------------------------|------------------------------------------|
 | `--agent AGENT`     | string | `channel.default_agent`   | Agent handling voice turns               |
 | `--check`           | flag   | `False`                    | Diagnose wake word / STT / TTS / mic and exit |
+| `--tasks-overlay`   | flag   | `False`                    | Open the tasks overlay at startup |
+| `--debug-overlay`   | flag   | `False`                    | Open the transcript overlay at startup |
+| `--no-overlay`      | flag   | `False`                    | Disable graphical overlays |
+| `--ui-port PORT`    | integer | `channel.voice.ui_port`   | First loopback port to try, 1–65535 |
+
+`--no-overlay` cannot be combined with `--tasks-overlay` or
+`--debug-overlay`. The loopback status endpoint can expose transcripts and
+task results to other local processes; see the [overlay security
+notes](voice-assistant.md#hydro-voice-overlay).
 
 !!! note "Voice Dependencies"
     Requires the `speech` and `voice` extras plus a configured wake-word

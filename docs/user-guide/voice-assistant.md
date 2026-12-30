@@ -9,7 +9,7 @@ TTS backend. The default assistant name is **Hydro**.
 
 ```text
 microphone (16 kHz)
-  → wake word detection (livekit-wakeword, local ONNX), once per session
+  → wake word detection (livekit-wakeword, local ONNX)
   → utterance capture until silence
   → sherpa-onnx Parakeet / Faster-Whisper transcription (local)
   → JarvisSystem / agent / sessions / memory
@@ -19,8 +19,11 @@ microphone (16 kHz)
   → speaker
 ```
 
-No audio is ever written to disk: frames live in a bounded in-memory ring
-buffer and are discarded as soon as they are processed.
+The voice channel does not write raw microphone audio to disk: frames live
+in a bounded in-memory ring buffer and are discarded as they are processed.
+Transcripts and tool results may be retained by other configured components.
+STT and TTS can run locally, but the configured language model and tools may
+use a network; Devin's model calls run remotely.
 
 ## Hydro voice overlay
 
@@ -55,8 +58,11 @@ with `jarvis hydro --tasks-overlay`. It lists the last 50 spoken requests that
 made Hydro use a tool (coding, web search, managed agents and so on) with their
 steps, status and short result. Managed agents and Devin sessions are followed
 after Hydro has answered. Plain conversation is not listed. Coder tasks persist
-across restarts; other entries are cleared when Hydro stops. Coder tasks also
-have **Cancel** and **Delete** buttons, each requiring confirmation.
+across restarts; other entries are cleared when Hydro stops. Coder tasks have
+**Cancel**, **Delete** and, when recovery is possible, **Resolve** buttons.
+Each action requires confirmation; **Retry cancel** is available while an
+earlier cancellation remains pending. These controls require the standalone
+native overlay.
 
 Long names and the
 status area can be scrolled with the keyboard. The window has a minimum size
@@ -449,8 +455,8 @@ the question aloud. See [Security](#security).
 ### Coder task queue
 
 Voice requests to Coder require spoken approval and are stored individually
-in a persistent FIFO queue. The single confirmation explicitly authorizes
-Coder to prepare the request and start its linked Agent Devin session in
+in a persistent FIFO queue. By default, the single confirmation explicitly
+authorizes Coder to prepare the request and start its linked Agent Devin session in
 **bypass permission mode**, with full autonomy and no further confirmation.
 Coder selects the repository during preparation.
 For preparation without a launch, say "Ask Agent Coder to prepare the task
@@ -464,14 +470,37 @@ ambiguous, identify it first.
 For example, say *"list Agent Coder's tasks"* or *"show me the tasks for
 Agent Coder"*. These exact read-only requests use the task queue directly;
 the list reports up to the 20 most recent tasks and notes when others are
-omitted. Other phrasings are interpreted by the orchestrator as usual. On supported
-Whisper backends, Hydro adds the agent names and Devin to the configured
-speech vocabulary hints, including "Agent Devin". The current Sherpa/Parakeet backend ignores these
-hints, so transcription errors can still occur there.
+omitted. Other phrasings are interpreted by the orchestrator as usual. On
+supported Whisper backends, Hydro adds the agent names and Devin to the
+configured speech vocabulary hints, including "Agent Devin". The current
+Sherpa/Parakeet backend ignores these hints, so transcription errors can
+still occur there.
+
+| English voice request | Effect |
+| --- | --- |
+| "Ask Agent Coder to fix the login bug in Echo" | Confirm preparation and the linked autonomous Devin launch |
+| "Ask Agent Coder to prepare the task only; do not start Agent Devin" | Confirm preparation without starting Devin |
+| "List Agent Coder's tasks" | Read recent queue entries |
+| "What is the status of Agent Coder task …?" | Inspect the identified task |
+| "Cancel Agent Coder task …" | Confirm cancellation of the identified task |
+| "Delete Agent Coder task …" | Confirm removal, after any required cancellation |
+| "Resolve Agent Coder task …" | After manual verification, confirm recovery of an uncertain task |
+
+Use the task ID returned by the voice list, or select the task by its request
+in the overlay. Hydro may need clarification if a spoken request does not
+identify a unique task. These phrases are examples, not a guarantee of
+speech recognition.
 
 For queued Coder work, enable the `devin_task` tool in Coder's tool
-configuration. Direct `shell_exec` and `docker_shell_exec` are refused in
-these ticks so preparation can be linked to the queue. Once preparation
+configuration, and enable `managed_agent` and `devin_launch` in the
+voice system when automatic launch is wanted. The agents, policy, tools,
+Devin CLI and a compatible external `devin-task` wrapper must be configured
+separately. The wrapper is **not included in this repository**; its default
+path is `~/.local/bin/devin-task` and can be overridden with `DEVIN_TASK_BIN`.
+`DEVIN_TASKS_ROOT` overrides the default `~/.openjarvis/devin-tasks` directory.
+`jarvis hydro --check` does not validate these prerequisites. Direct
+`shell_exec` and `docker_shell_exec` are refused in these ticks so
+preparation can be linked to the queue. Once preparation
 succeeds, the dispatcher starts only the Devin task linked to that approved
 request. Older queued tasks do not acquire this authorization retroactively.
 If preparation or launch fails, the task reports the failure; uncertain
@@ -501,7 +530,7 @@ cancellation whose scope cannot be verified remains visible and can be retried.
 
 ### Launching Devin CLI sessions
 
-For real coding work the roster splits the job in two: **Coder** turns the
+In a configured deployment, **Coder** turns the
 request into a brief and runs `devin-task prepare`, which stages a task
 directory (`brief.md`, `meta.json`, `status`) under the tasks root; **DevinWatch**
 then polls that directory on its interval and reports finished, failed or
@@ -517,7 +546,10 @@ linked Devin task; other background launches still fail closed. Only tasks
 still in `prepared` state can be launched, and their ID must be verified
 against the linked task or come from Coder's report, never guessed.
 
-Each session runs inside a transient `systemd-run --user` scope that caps
+The following describes the external wrapper used in the original Echo
+deployment, not functionality provided by this repository. Verify your
+installed wrapper and its settings before relying on these controls. In that
+setup, each session runs inside a transient `systemd-run --user` scope that caps
 the whole process tree (the CLI plus every tool it spawns): `CPUQuota=400%`,
 `MemoryMax=8G`, `MemorySwapMax=2G`, `IOWeight=20`, `TasksMax=512`, nice 10
 by default — tunable via `DEVIN_CPU_QUOTA`, `DEVIN_MEMORY_MAX`,
@@ -538,23 +570,23 @@ local load; inspect a live session with
 
 #### Worktree isolation and the guard hook
 
-A dangerous-mode session never runs in your main checkout. `devin-task
-start` creates a **GitButler linked worktree** on a dedicated branch
-`devin/<id>` (`but worktree new`) and the session `cd`s there instead:
+In the original deployment, the external wrapper's `devin-task start`
+creates a **GitButler linked worktree** on a dedicated branch `devin/<id>`
+(`but worktree new`) and starts the session there:
 
-- Your uncommitted work (and other agents') in the main checkout is
-  structurally invisible to the session — it cannot be swept into a
-  commit, discarded, or overwritten.
+- Uncommitted work in the main checkout is not part of the linked worktree's
+  working tree, reducing accidental inclusion in its commits.
 - `but commit -b` is *refused* inside a linked worktree, so commits
   mechanically land on `devin/<id>` — no branch-targeting mistakes.
-- Concurrent sessions live in disjoint directories and cannot collide.
+- Concurrent sessions use separate working directories, but still share
+  repository metadata and can conflict through shared resources.
 - Cleanup is a forcing function: `devin-task collect <id>` shows the
   branch's commits and any uncommitted residue, then runs
   `but worktree remove` — which itself *refuses* while residue exists,
   so leftover work surfaces instead of vanishing. The `devin/<id>`
   branch is kept for you to review, merge, or delete.
 
-The runner exports `DEVIN_TASK_ID` and `DEVIN_TASK_WORKTREE` into the
+The original runner exports `DEVIN_TASK_ID` and `DEVIN_TASK_WORKTREE` into the
 session environment, which activates the **`devin-task-guard` PreToolUse
 hook** (registered in `~/.config/devin/config.json`). The hook is a
 pass-through for interactive sessions — it only bites delegated ones,
@@ -566,7 +598,9 @@ block restating these rules is injected into each brief at `prepare`
 time — *before* hashing — so the sha256 you confirm at launch covers it.
 After a session ends, `devin-task verify <id>` compares the refs snapshot
 taken at launch against the current state and flags any branch outside
-`devin/<id>` that was deleted, moved, or unexpectedly created.
+`devin/<id>` that was deleted, moved, or unexpectedly created. These
+worktree and hook measures are not an OS sandbox or a guarantee against
+filesystem, network or Git access outside the worktree.
 
 For end-to-end debugging, run Hydro with `jarvis --verbose hydro` — DEBUG
 logs (tool dispatch, `devin_launch` gate decisions, managed-agent tick
@@ -594,7 +628,7 @@ connected. The endpoint binds `127.0.0.1` only; on a multi-user machine,
 set `announce_token` and pass `-H "Authorization: Bearer <token>"`. Set
 `announce_port = 0` to disable it entirely.
 
-The `devin-task` wrapper uses it out of the box: its runner POSTs the
+The external wrapper used in the original deployment can use it: its runner POSTs the
 outcome the instant the Devin process exits (`DEVIN_ANNOUNCE_URL`,
 default `http://127.0.0.1:8377/announce`, empty disables), and
 `devin-task watch` is a cheap foreground loop — file stats only, no LLM —
@@ -640,6 +674,9 @@ memory tools) is the safe default for a first deployment.
 | Wake word never fires | Threshold too high, wrong input device, or model trained for different phrasing — test with `livekit-wakeword listen` |
 | Fires constantly | Threshold too low / short wake word — raise `wake_threshold` or retrain a two-word phrase |
 | No reply spoken | `jarvis hydro --check` — usually a missing TTS package (or espeak-ng for kokoro) |
-| Hydro hears itself | Fixed by design (timestamp gating, including the barge-in ack tail); if it recurs, raise `post_playback_gate_seconds` or use headphones |
+| Hydro hears itself | Raise `post_playback_gate_seconds`, check `self_echo_suppression`, lower speaker volume or use headphones; suppression cannot eliminate every acoustic echo |
+| Agent name misheard | Speak "Agent Coder", "Agent Wolf", "Agent Sherlock" or "Agent Devin" clearly; Sherpa/Parakeet ignores vocabulary hints |
+| Coder task is interrupted or launch is uncertain | Verify the worker, launcher, scope and external work have stopped, then confirm **Resolve**; the result remains unknown |
+| Devin preparation or launch unavailable | Check that `devin-task`, Devin, the required tools and permissions are configured; `--check` does not test them |
 | Barge-in phrase never fires | Speaker bleed too loud for the voice to stand out — lower volume, move closer to the mic, or pick a shorter phrase |
 | Reply sounds choppy between sentences | `voice_speed != 1.0` forces whole-utterance WSOLA synthesis — the pipeline prefetches, but `voice_speed = 1.0` is the smoothest option |
