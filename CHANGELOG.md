@@ -62,8 +62,11 @@ disables it). Delegated tasks appear as pop-ups when they start, need spoken
 confirmation, finish or fail; separate windows list all tasks
 (`--tasks-overlay`) and live transcripts (`--debug-overlay`). They read an
 unauthenticated loopback endpoint (`[channel.voice] ui_port`, default 8010).
-The executable is built from `frontend/hydro-overlay`. Coder task mutations
-use a token and trusted origin rather than the unauthenticated read endpoints.
+The executable is built from `frontend/hydro-overlay`. The voice overlay has a
+bottom-right resize grip and four responsive layouts, progressively revealing
+non-sensitive telemetry and overlay shortcuts while keeping conversation text
+in the separate debug overlay. Coder task mutations use a token and trusted
+origin rather than the unauthenticated read endpoints.
 
 **Delegated-session hardening.** In the original deployment, the external
 `devin-task` wrapper starts dangerous-mode Devin sessions in a GitButler
