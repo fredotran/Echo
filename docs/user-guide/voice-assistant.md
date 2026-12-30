@@ -31,12 +31,11 @@ use a network; Devin's model calls run remotely.
 when Hydro stops. It does not start or require OpenJarvis Desktop or
 `jarvis serve`. Closing the overlay does not stop Hydro; restart Hydro to
 show it again. Use the title bar's minimize button to send it to the taskbar
-and restore it from there, or drag the panel to move it. Drag the bottom-right
-grip to resize it. The voice panel adapts across four layouts: compact keeps
-only the state visual and label, comfort adds microphone and output levels,
-wide adds channel, session and uptime details with shortcuts to the tasks and
-transcript overlays, and immersive expands the same privacy-preserving
-telemetry into a dashboard layout. Buttons and scrollbars remain interactive.
+and restore it from there, or drag the panel to move it. Click the bottom-right
+grip to switch between two sizes: the compact panel keeps only the state visual
+and label, while the expanded dashboard adds microphone and output levels,
+channel, session and uptime details, and shortcuts to the tasks and transcript
+overlays. Buttons and scrollbars remain interactive.
 A compositor is needed for window transparency.
 **Listening** shows a radar with the microphone level, **Thinking** a rounded
 panel with shapes turning between cube and circle, and **Speaking** a
@@ -44,7 +43,7 @@ constellation with a waveform driven by voice output. **Listening** and
 **Speaking** share the same panel shape. An eclipse marks a muted
 microphone; a cracked planet marks voice errors and failed tasks.
 The compact panel shape and the visual elements transition smoothly between
-states; larger layouts simplify the outer shape so their telemetry remains
+states; the expanded layout simplifies the outer shape so its telemetry remains
 usable. Reduced-motion settings disable these animations.
 The voice overlay does not display conversation text. Its **≡** button opens
 or closes a separate debug overlay with the live transcript, state and audio

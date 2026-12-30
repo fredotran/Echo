@@ -63,9 +63,9 @@ confirmation, finish or fail; separate windows list all tasks
 (`--tasks-overlay`) and live transcripts (`--debug-overlay`). They read an
 unauthenticated loopback endpoint (`[channel.voice] ui_port`, default 8010).
 The executable is built from `frontend/hydro-overlay`. The voice overlay has a
-bottom-right resize grip and four responsive layouts, progressively revealing
-non-sensitive telemetry and overlay shortcuts while keeping conversation text
-in the separate debug overlay. Coder task mutations use a token and trusted
+bottom-right grip toggling between a compact size and an expanded dashboard
+with non-sensitive telemetry and overlay shortcuts, while keeping conversation
+text in the separate debug overlay. Coder task mutations use a token and trusted
 origin rather than the unauthenticated read endpoints.
 
 **Delegated-session hardening.** In the original deployment, the external
