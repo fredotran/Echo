@@ -7,20 +7,43 @@ import os
 import tempfile
 import threading
 from inspect import signature
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
+
+if TYPE_CHECKING:
+    from faster_whisper import WhisperModel
 
 from openjarvis.core.registry import SpeechRegistry
 from openjarvis.speech._stubs import Segment, SpeechBackend, TranscriptionResult
 
-try:
-    from faster_whisper import WhisperModel
-except ImportError:
-    WhisperModel = None  # type: ignore[assignment, misc]
+# The upstream imports are deferred to the first model load: importing
+# faster-whisper pulls ctranslate2.converters, which imports torch — over a
+# second of startup cost paid by every process that merely registers the
+# backend, including setups that transcribe with another engine entirely.
+# The module-level names stay patchable (tests inject mocks here, and
+# ``None`` simulates the missing dependency): only the initial _UNSET
+# sentinel triggers the lazy import — a patched value is never overwritten.
+_UNSET = object()
+WhisperModel = _UNSET  # type: ignore[assignment, misc]
+ctranslate2 = None  # type: ignore[assignment]
 
-try:
-    import ctranslate2
-except ImportError:
-    ctranslate2 = None  # type: ignore[assignment]
+
+def _ensure_imports() -> None:
+    global WhisperModel, ctranslate2
+    if WhisperModel is _UNSET:
+        try:
+            from faster_whisper import WhisperModel as _wm
+
+            WhisperModel = _wm
+        except ImportError:
+            WhisperModel = None
+    if ctranslate2 is None:
+        try:
+            import ctranslate2 as _ct2
+
+            ctranslate2 = _ct2
+        except ImportError:
+            ctranslate2 = None
+
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +66,7 @@ class FasterWhisperBackend(SpeechBackend):
         self._device = device
         self._compute_type = compute_type
         self._beam_size = beam_size
-        self._model: Optional[WhisperModel] = None
+        self._model: Optional[object] = None
         self._model_lock = threading.Lock()
         self._last_error: Optional[str] = None
 
@@ -96,6 +119,7 @@ class FasterWhisperBackend(SpeechBackend):
 
     def _load_model(self) -> None:
         """Load the Whisper model. Callers must hold ``_model_lock``."""
+        _ensure_imports()
         if WhisperModel is None:
             self._last_error = (
                 "faster-whisper is not installed. "

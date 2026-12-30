@@ -263,6 +263,29 @@ def _check_dependencies(console: Console) -> bool:
     return all(ok for _, ok, _ in rows)
 
 
+def _prime_llm_cache(system: object) -> None:
+    """Run one trivial turn through the real ask path to warm the first request.
+
+    Server engines (llama.cpp/ik_llama) keep weights resident but start with
+    a cold prompt cache: the first voice turn pays the full prompt eval of
+    the system prompt (persona files, memory, tool schemas) — several
+    thousand tokens, several seconds. Replaying the exact same message
+    structure (same agent, same system prompt, same tools) with a one-token
+    budget primes the server's slot cache, so the first real turn is a
+    prefix-cache hit. Retried with backoff: at boot the inference server may
+    still be loading its own weights when Hydro starts.
+    """
+    for attempt in range(6):
+        try:
+            system.ask("Hello", context=False, max_tokens=1)  # type: ignore[attr-defined]
+            logger.info("LLM prompt cache primed (first voice turn will be fast)")
+            return
+        except Exception:
+            logger.debug("LLM prime attempt %d failed", attempt + 1, exc_info=True)
+            time.sleep(10)
+    logger.debug("LLM prime gave up — first voice turn will pay the cold cost")
+
+
 @click.command("hydro")
 @click.option(
     "--agent",
@@ -333,6 +356,12 @@ def hydro(
     from openjarvis.system import SystemBuilder
 
     builder = SystemBuilder(config)
+    # Skip the system-level speech backend: resolving it health-checks the
+    # STT backend, which for sherpa-onnx loads the recognizer — over a
+    # second on the critical path before the microphone starts. Nothing in
+    # the voice path consumes system.speech_backend (only the HTTP server
+    # routes do), and the channel warms its own copy in the background.
+    builder.speech(False)
     effective_agent = agent_name or config.channel.default_agent or ""
     if effective_agent:
         builder.agent(effective_agent)
@@ -345,8 +374,20 @@ def hydro(
         console.print(f"[red]Failed to build the system: {exc}[/red]")
         raise SystemExit(1) from None
 
+    # The channel resolves its STT backend lazily and warms it in a
+    # background thread (see VoiceChannel._start_warmup), so the sherpa
+    # recognizer loads in parallel with the first idle moments instead of
+    # delaying the microphone.
     channel = VoiceChannel(bus=system.bus, config=config)
     system.wire_channel(channel)
+
+    if voice_cfg.llm_warm:
+        threading.Thread(
+            target=_prime_llm_cache,
+            args=(system,),
+            name="voice-prime-llm",
+            daemon=True,
+        ).start()
 
     console.print("[dim]Starting the microphone…[/dim]")
     channel.connect()
