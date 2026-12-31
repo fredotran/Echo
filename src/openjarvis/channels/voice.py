@@ -709,6 +709,13 @@ class VoiceChannel(BaseChannel):
         self._utterance_started_at = 0.0
         self._speech_started = False
         self._silence_frames = 0
+        # Semantic end-of-turn (Smart Turn): lazily built detector plus the
+        # pause length at which the next evaluation is due. Inference runs
+        # inside the voice loop thread — frames keep queueing meanwhile —
+        # so there is no concurrency with frame feeding to guard against.
+        self._eot: Optional[Any] = None
+        self._eot_next_eval = 0.0
+        self._eot_broken_turn = False
         self._follow_up = False
         self._follow_up_barged = False
         self._turn_barged = False
@@ -1105,6 +1112,16 @@ class VoiceChannel(BaseChannel):
                     self._stt_backend = get_speech_backend(self._get_config())
         return self._stt_backend
 
+    def _get_eot(self) -> Any:
+        """Smart Turn end-of-turn detector, or None when disabled/unavailable."""
+        if not self._voice_cfg.eot_enabled:
+            return None
+        if self._eot is None:
+            from openjarvis.speech.turn_detector import SmartTurnDetector
+
+            self._eot = SmartTurnDetector(model_path=self._voice_cfg.eot_model_path)
+        return self._eot if self._eot.available else None
+
     def _get_tts(self) -> Any:
         if self._tts_backend is None:
             with self._tts_lock:
@@ -1158,6 +1175,23 @@ class VoiceChannel(BaseChannel):
             name="voice-warmup-tts",
             daemon=True,
         ).start()
+
+        def warm_eot() -> None:
+            # The first turn otherwise pays the one-time model download
+            # (~8.7 MB) plus ONNX graph initialization mid-conversation.
+            try:
+                detector = self._get_eot()
+                if detector is not None:
+                    detector.warmup()
+            except Exception:
+                logger.debug("EOT warmup failed", exc_info=True)
+
+        if self._voice_cfg.eot_enabled:
+            threading.Thread(
+                target=warm_eot,
+                name="voice-warmup-eot",
+                daemon=True,
+            ).start()
         if self._voice_cfg.llm_warm:
             threading.Thread(
                 target=self._warm_llm_loop,
@@ -1355,6 +1389,10 @@ class VoiceChannel(BaseChannel):
         if level > self._voice_cfg.silence_threshold:
             self._speech_started = True
             self._silence_frames = 0
+            # Speech resumed: the next pause deserves a fresh evaluation —
+            # otherwise a leftover re-evaluation timestamp from the previous
+            # pause would defer it arbitrarily.
+            self._eot_next_eval = 0.0
         else:
             self._silence_frames += 1
 
@@ -1374,13 +1412,44 @@ class VoiceChannel(BaseChannel):
             return
 
         silence_elapsed = self._silence_frames * self._frame_seconds
-        done = elapsed >= self._voice_cfg.max_utterance_seconds or (
-            silence_elapsed >= self._voice_cfg.silence_seconds
-        )
+        done = elapsed >= self._voice_cfg.max_utterance_seconds
+        if not done:
+            done = self._end_of_turn_reached(silence_elapsed)
         if done:
             frames = self._utterance
             self._utterance = []
             self._handle_utterance(frames)
+
+    def _end_of_turn_reached(self, silence_elapsed: float) -> bool:
+        """Decide whether the trailing pause ends the turn.
+
+        With the Smart Turn detector the first pause past
+        ``eot_trigger_seconds`` is judged semantically on the trailing 8 s
+        of audio: an "incomplete" verdict keeps listening (re-evaluated as
+        the pause grows) until ``eot_max_seconds`` caps the wait. When the
+        detector is disabled, unavailable, or inference breaks mid-turn,
+        the historical fixed ``silence_seconds`` budget applies instead.
+        """
+        cfg = self._voice_cfg
+        detector = self._get_eot()
+        if detector is None or not self._speech_started or self._eot_broken_turn:
+            return silence_elapsed >= cfg.silence_seconds
+        if silence_elapsed < cfg.eot_trigger_seconds:
+            return False
+        if silence_elapsed >= cfg.eot_max_seconds:
+            return True
+        if silence_elapsed < self._eot_next_eval:
+            return False
+        prob = detector.predict(list(self._utterance))
+        if prob < 0:
+            # Inference failure — degrade this turn to the fixed budget.
+            self._eot_broken_turn = True
+            return silence_elapsed >= cfg.silence_seconds
+        logger.debug(
+            "End-of-turn probability %.3f after %.2fs pause", prob, silence_elapsed
+        )
+        self._eot_next_eval = silence_elapsed + cfg.eot_reeval_seconds
+        return prob >= cfg.eot_threshold
 
     def _begin_listening(self, *, follow_up: bool, barged: bool = False) -> None:
         self._last_user_text = ""
@@ -1392,6 +1461,8 @@ class VoiceChannel(BaseChannel):
         self._utterance_started_at = time.monotonic()
         self._speech_started = False
         self._silence_frames = 0
+        self._eot_next_eval = 0.0
+        self._eot_broken_turn = False
         self._follow_up = follow_up
         self._follow_up_barged = barged
         self._set_state(VoiceState.LISTENING)

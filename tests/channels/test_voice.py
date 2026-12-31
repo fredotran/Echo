@@ -116,6 +116,10 @@ def _voice_config(**overrides) -> VoiceChannelConfig:
         "startup_greeting": False,
         # No artificial beat before the barge-in ack — keeps tests fast.
         "barge_in_ack_delay_seconds": 0.0,
+        # Legacy silence endpointing: these tests predate the semantic
+        # end-of-turn detector and script exact silence frame counts. EOT
+        # coverage lives in the dedicated test_voice_eot module.
+        "eot_enabled": False,
     }
     defaults.update(overrides)
     return VoiceChannelConfig(**defaults)

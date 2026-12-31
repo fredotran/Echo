@@ -1453,6 +1453,29 @@ class VoiceChannelConfig:
     output_device: str = ""
     silence_threshold: int = 500  # RMS below this -> silence
     silence_seconds: float = 1.2  # trailing silence that ends an utterance
+    # Semantic end-of-turn detection (Smart Turn v3.2, pipecat-ai, BSD-2):
+    # when a pause starts, a small ONNX classifier judges the last 8 s of
+    # audio and decides whether the turn is actually finished — so speakers
+    # can pause mid-sentence without being cut off, while finished turns
+    # commit faster than a long fixed silence budget. Falls back to plain
+    # silence_seconds endpointing when the model is unavailable.
+    eot_enabled: bool = True
+    # Path to the ONNX weights; empty downloads smart-turn-v3.2-cpu.onnx
+    # (~8.7 MB) into ~/.openjarvis/models/ on first use.
+    eot_model_path: str = ""
+    # Probability at or above which the pause is judged end-of-turn. Lower
+    # values answer sooner but cut hesitant speakers off more often.
+    eot_threshold: float = 0.5
+    # Pause length that triggers the first end-of-turn evaluation. Must be
+    # well below the old fixed silence budget — the point is to ask the model
+    # early instead of waiting blindly.
+    eot_trigger_seconds: float = 0.3
+    # Hard cap on pause length when the model keeps answering "incomplete":
+    # nobody waits forever mid-turn.
+    eot_max_seconds: float = 4.0
+    # Pause growth between re-evaluations after an "incomplete" verdict —
+    # more pause context often flips the prediction.
+    eot_reeval_seconds: float = 0.5
     startup_timeout_seconds: float = 8.0  # abort listening if speech never starts
     max_utterance_seconds: float = 30.0
     preroll_seconds: float = 0.5  # audio kept from just before the detection
