@@ -560,6 +560,43 @@ def test_speakable_text_list_items_keep_inner_punctuation():
     assert text == "le digest du matin, à sept heures, le watcher Echo."
 
 
+def test_speakable_text_verbalizes_units():
+    assert speakable_text("2 tbsp sugar") == "2 tablespoons sugar"
+    assert speakable_text("1 tbsp sugar") == "1 tablespoon sugar"
+    assert speakable_text("1 tsp vanilla") == "1 teaspoon vanilla"
+    assert speakable_text("250 ml milk") == "250 milliliters milk"
+    assert speakable_text("250ml milk") == "250 milliliters milk"
+    assert speakable_text("5 oz butter") == "5 ounces butter"
+    assert speakable_text("1 oz butter") == "1 ounce butter"
+    assert speakable_text("2 lbs flour") == "2 pounds flour"
+    assert speakable_text("1 lb flour") == "1 pound flour"
+    assert speakable_text("100 g sugar") == "100 grams sugar"
+    assert speakable_text("3 kg potatoes") == "3 kilograms potatoes"
+    assert speakable_text("10 mg per dose") == "10 milligrams per dose"
+    assert speakable_text("2 cl syrup") == "2 centiliters syrup"
+    assert speakable_text("20 cm wide") == "20 centimeters wide"
+    assert speakable_text("5 mm thick") == "5 millimeters thick"
+    assert speakable_text("2 km away") == "2 kilometers away"
+
+
+def test_speakable_text_verbalizes_degrees():
+    assert speakable_text("bake at 350°F") == "bake at 350 degrees Fahrenheit"
+    assert speakable_text("preheat to 180 °C") == "preheat to 180 degrees Celsius"
+    assert speakable_text("it is 20°c outside") == "it is 20 degrees Celsius outside"
+
+
+def test_speakable_text_units_false_positives_untouched():
+    # 5G cellular must survive — the uppercase G is not a gram.
+    assert speakable_text("the 5G network is fast") == "the 5G network is fast"
+    # No quantity, no expansion.
+    assert speakable_text("the ml label on the bottle") == "the ml label on the bottle"
+    # Plain prose without units is untouched.
+    text = "mix well and rest for 30 minutes"
+    assert speakable_text(text) == text
+    # Decimals stay decimals.
+    assert speakable_text("1.5 million users") == "1.5 million users"
+
+
 def test_split_for_speech_does_not_cut_ordinals():
     from openjarvis.channels.voice import _sentence_pieces, split_for_speech
 

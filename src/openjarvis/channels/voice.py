@@ -420,6 +420,68 @@ def _flatten_markdown_tables(text: str) -> str:
     return "\n".join(out)
 
 
+_UNIT_WORDS = {
+    # abbreviation -> (singular, plural). English-only, conservative: every
+    # entry is unambiguous when directly preceded by a quantity. Excluded on
+    # purpose: "l" (letter collision), "in"/"ft" (word collision/irregular).
+    "tbsp": ("tablespoon", "tablespoons"),
+    "tsp": ("teaspoon", "teaspoons"),
+    "oz": ("ounce", "ounces"),
+    "lb": ("pound", "pounds"),
+    "lbs": ("pound", "pounds"),
+    "kg": ("kilogram", "kilograms"),
+    "g": ("gram", "grams"),
+    "mg": ("milligram", "milligrams"),
+    "ml": ("milliliter", "milliliters"),
+    "cl": ("centiliter", "centiliters"),
+    "km": ("kilometer", "kilometers"),
+    "cm": ("centimeter", "centimeters"),
+    "mm": ("millimeter", "millimeters"),
+}
+# Number-adjacent unit abbreviations. Case-sensitive on purpose: lowercase
+# is how recipes write units, and it keeps "5G" (cellular) or "Go" out of
+# the blast radius. The space after the quantity is optional ("250ml").
+_UNIT_RE = re.compile(
+    r"(?<![\w.])(\d+(?:[.,]\d+)?(?:/\d+)?)\s*"
+    r"(tbsp|tsp|lbs|lb|oz|kg|mg|ml|cl|km|cm|mm|g)\b"
+)
+_DEGREES_RE = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)\s*°\s*([CFcf])\b")
+
+
+def _quantity_is_singular(quantity: str) -> bool:
+    try:
+        if "/" in quantity:
+            num, den = quantity.split("/", 1)
+            return float(num) / float(den) == 1.0
+        return float(quantity.replace(",", ".")) == 1.0
+    except (ValueError, ZeroDivisionError):
+        return False
+
+
+def _verbalize_units(text: str) -> str:
+    """Expand measurement abbreviations a voice must not read literally.
+
+    ``2 tbsp`` -> ``2 tablespoons``, ``350°F`` -> ``350 degrees Fahrenheit``.
+    Only fires when a quantity directly precedes the unit, so plain prose
+    ("the ml label" without a number) is untouched — and even then the
+    expansion is English-only.
+    """
+
+    def expand_unit(match: re.Match) -> str:
+        quantity, unit = match.group(1), match.group(2)
+        singular, plural = _UNIT_WORDS[unit]
+        word = singular if _quantity_is_singular(quantity) else plural
+        return f"{quantity} {word}"
+
+    def expand_degrees(match: re.Match) -> str:
+        quantity, letter = match.group(1), match.group(2).upper()
+        scale = "Celsius" if letter == "C" else "Fahrenheit"
+        return f"{quantity} degrees {scale}"
+
+    text = _UNIT_RE.sub(expand_unit, text)
+    return _DEGREES_RE.sub(expand_degrees, text)
+
+
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-+*•]|\d{1,2}[.)])\s+(.*)$")
 
 
@@ -485,6 +547,7 @@ def speakable_text(text: str) -> str:
     text = re.sub(r"(?m)^\s*[#>]+\s+", "", text)
     text = re.sub(r"[*_]+", "", text)
     text = re.sub(r"\s+", " ", text)
+    text = _verbalize_units(text)
     return text.strip()
 
 
