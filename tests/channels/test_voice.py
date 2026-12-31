@@ -536,7 +536,197 @@ def test_speakable_text_strips_markup():
     assert speakable_text("Vois [ce lien](https://x.y) ici") == "Vois ce lien ici"
     text = speakable_text("Texte\n```python\ndef foo(): pass\n```\nfin")
     assert "def foo" not in text
-    assert speakable_text("# Titre\n- item") == "Titre item"
+    assert speakable_text("# Titre\n- item") == "Titre item."
+
+
+def test_speakable_text_flattens_lists():
+    assert speakable_text("- alpha\n- beta\n- gamma") == "alpha, beta, gamma."
+    assert speakable_text("1. first\n2. second") == "first, second."
+    assert speakable_text("1) first\n2) second") == "first, second."
+    assert speakable_text("- item") == "item."
+    assert speakable_text("- [ ] à faire\n- [x] fait") == "à faire, fait."
+    text = speakable_text("Intro.\n- a\n- b\n\nSuite.")
+    assert "a, b." in text
+    assert text.startswith("Intro.")
+    assert text.endswith("Suite.")
+    # Decimals and years are not list markers.
+    assert speakable_text("1.5 million et 2024. année") == "1.5 million et 2024. année"
+    # Trailing item periods are not read as "point" mid-enumeration.
+    assert speakable_text("- premier.\n- second.") == "premier, second."
+
+
+def test_speakable_text_list_items_keep_inner_punctuation():
+    text = speakable_text("- le digest du matin, à sept heures\n- le watcher Echo")
+    assert text == "le digest du matin, à sept heures, le watcher Echo."
+
+
+def test_split_for_speech_does_not_cut_ordinals():
+    from openjarvis.channels.voice import _sentence_pieces, split_for_speech
+
+    # One-line enumerations escape _flatten_lists (no newlines); the
+    # ordinal skip is what keeps "1." from reaching TTS standalone there.
+    pieces = _sentence_pieces("1. premier point. 2. second point.")
+    assert pieces == ["1. premier point.", "2. second point."]
+    assert not any(p.strip().rstrip(".").isdigit() for p in pieces)
+
+    chunks = split_for_speech("1. premier point. 2. second point.")
+    assert not any(c.strip() in {"1.", "2."} for c in chunks)
+    assert "premier point" in " ".join(chunks)
+
+    # Documented tradeoff: a real sentence ending in a small number glues
+    # into the next one — one utterance instead of two, but the number is
+    # never read aloud as a bare "twelve point" either. _sentence_pieces
+    # runs on whitespace-collapsed text (post speakable_text), so unlike
+    # the streaming SentenceEmitter it cannot restrict ordinals to line
+    # starts.
+    pieces = _sentence_pieces("Il en reste 12. On continue.")
+    assert pieces == ["Il en reste 12. On continue."]
+
+
+def _tool_event(tool: str):
+    return SimpleNamespace(data={"tool": tool})
+
+
+def _wait_synthesis(tts, timeout: float = 3.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline and not tts.synthesized:
+        time.sleep(0.02)
+    return bool(tts.synthesized)
+
+
+def test_tool_filler_speaks_during_silent_tool_call(monkeypatch):
+    channel, _, _, tts, _ = _make_channel(monkeypatch, tool_filler_seconds=0.05)
+    channel._set_state(VoiceState.PROCESSING)
+    channel._on_tool_fill_start(_tool_event("web_search"))
+    try:
+        assert _wait_synthesis(tts), "filler was never synthesized"
+        from openjarvis.channels.voice import _TOOL_FILLER_PHRASES
+
+        assert tts.synthesized[0] in _TOOL_FILLER_PHRASES
+    finally:
+        channel.disconnect()
+
+
+def test_tool_filler_respects_bus_wiring(monkeypatch):
+    from openjarvis.core.events import EventBus, EventType
+
+    bus = EventBus()
+    voice_cfg = _voice_config(tool_filler_seconds=0.05)
+    _install_fake_sounddevice(monkeypatch, threading.Event())
+    tts = FakeTTS()
+    channel = VoiceChannel(
+        bus=bus,
+        config=_fake_config(voice_cfg),
+        voice_config=voice_cfg,
+        capture=FakeCapture(),
+        wake_backend=FakeWakeBackend(),
+        stt_backend=FakeSTT(),
+        tts_backend=tts,
+    )
+    channel._set_state(VoiceState.PROCESSING)
+    bus.publish(EventType.TOOL_CALL_START, {"tool": "memory_search"})
+    try:
+        assert _wait_synthesis(tts), "bus-published tool call never filled"
+    finally:
+        channel.disconnect()
+
+
+def test_tool_filler_disabled_by_zero_delay(monkeypatch):
+    channel, _, _, tts, _ = _make_channel(monkeypatch, tool_filler_seconds=0.0)
+    channel._set_state(VoiceState.PROCESSING)
+    channel._on_tool_fill_start(_tool_event("web_search"))
+    time.sleep(0.3)
+    channel.disconnect()
+    assert tts.synthesized == []
+
+
+def test_tool_filler_skips_pipeline_tools(monkeypatch):
+    channel, _, _, tts, _ = _make_channel(monkeypatch, tool_filler_seconds=0.05)
+    channel._set_state(VoiceState.PROCESSING)
+    channel._on_tool_fill_start(_tool_event("think"))
+    time.sleep(0.3)
+    channel.disconnect()
+    assert tts.synthesized == []
+
+
+def test_tool_filler_not_armed_outside_a_turn(monkeypatch):
+    """Background managed-agent ticks publish the same events; with no voice
+    turn active (state IDLE) they must never produce speech."""
+    channel, _, _, tts, _ = _make_channel(monkeypatch, tool_filler_seconds=0.05)
+    assert channel.voice_state == VoiceState.IDLE
+    channel._on_tool_fill_start(_tool_event("web_search"))
+    time.sleep(0.3)
+    channel.disconnect()
+    assert tts.synthesized == []
+
+
+def test_tool_filler_cancelled_when_tool_ends_fast(monkeypatch):
+    channel, _, _, tts, _ = _make_channel(monkeypatch, tool_filler_seconds=0.3)
+    channel._set_state(VoiceState.PROCESSING)
+    channel._on_tool_fill_start(_tool_event("web_search"))
+    time.sleep(0.05)
+    channel._on_tool_fill_end(_tool_event("web_search"))
+    time.sleep(0.5)
+    channel.disconnect()
+    assert tts.synthesized == []
+
+
+def test_tool_filler_fires_at_most_once_per_turn(monkeypatch):
+    channel, _, _, tts, _ = _make_channel(monkeypatch, tool_filler_seconds=0.05)
+    channel._set_state(VoiceState.PROCESSING)
+    try:
+        channel._on_tool_fill_start(_tool_event("web_search"))
+        assert _wait_synthesis(tts)
+        first_count = len(tts.synthesized)
+        # A second long-running tool in the same turn must not add another
+        # beat — one filler per turn is the noise ceiling.
+        channel._on_tool_fill_start(_tool_event("memory_search"))
+        time.sleep(0.4)
+        assert len(tts.synthesized) == first_count
+    finally:
+        channel.disconnect()
+
+
+def test_tool_filler_suppressed_while_speech_inflight(monkeypatch):
+    channel, _, _, tts, _ = _make_channel(monkeypatch, tool_filler_seconds=0.05)
+    channel._set_state(VoiceState.PROCESSING)
+    # Simulate the model's own narration already queued for playback.
+    with channel._speech_cond:
+        channel._speech_inflight = 1
+    channel._on_tool_fill_start(_tool_event("web_search"))
+    time.sleep(0.3)
+    try:
+        assert tts.synthesized == []
+    finally:
+        with channel._speech_cond:
+            channel._speech_inflight = 0
+        channel.disconnect()
+
+
+def test_tool_filler_custom_string_spoken_verbatim(monkeypatch):
+    channel, _, _, tts, _ = _make_channel(
+        monkeypatch,
+        tool_filler_seconds=0.05,
+        tool_fillers="Un instant, je regarde.",
+    )
+    channel._set_state(VoiceState.PROCESSING)
+    channel._on_tool_fill_start(_tool_event("web_search"))
+    try:
+        assert _wait_synthesis(tts)
+        assert tts.synthesized[0] == "Un instant, je regarde."
+    finally:
+        channel.disconnect()
+
+
+def test_tool_filler_empty_list_silences_fillers(monkeypatch):
+    channel, _, _, tts, _ = _make_channel(
+        monkeypatch, tool_filler_seconds=0.05, tool_fillers=[]
+    )
+    channel._set_state(VoiceState.PROCESSING)
+    channel._on_tool_fill_start(_tool_event("web_search"))
+    time.sleep(0.3)
+    channel.disconnect()
+    assert tts.synthesized == []
 
 
 def test_speakable_text_flattens_markdown_tables():

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import queue
-import re
 import threading
 from typing import Any, Optional
 
@@ -15,11 +14,10 @@ logger = logging.getLogger(__name__)
 VOICE_EXIT = object()
 
 # Replies are spoken sentence by sentence so playback can start after the
-# first chunk is synthesized instead of after the whole reply. Fragments
-# shorter than this are merged into the next one ("Sim, senhor." alone would
-# add a pause for little gain).
-_SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
-_MIN_SPEECH_CHUNK_CHARS = 20
+# first chunk is synthesized instead of after the whole reply. The splitting
+# and markup stripping live in openjarvis.channels.voice (imported lazily —
+# see below) so the chat voice path and the hydro channel never drift apart
+# again: ordinals and list markers must not be read aloud in either.
 
 # Only local backends are warmed up with a real synthesis: for API backends
 # it would be a billed request the user never asked for.
@@ -285,7 +283,15 @@ def speak(text: str, console: Any, session: VoiceSession | None = None) -> None:
         console.print(f"[red]Invalid speech config: {_terminal_safe_text(exc)}[/red]")
         return
 
-    chunks = _split_for_speech(text)
+    # Shared with the hydro channel: strip markup the synthesizer would
+    # read aloud, flatten lists into spoken enumerations, and never let
+    # an ordered-list ordinal ("1.") become a standalone utterance.
+    from openjarvis.channels.voice import speakable_text, split_for_speech
+
+    cleaned = speakable_text(text)
+    if not cleaned:
+        return  # nothing speakable left (e.g. a code-only reply)
+    chunks = split_for_speech(cleaned)
     while (backend := active_session.get_tts_backend()) is not None:
         try:
             synth_kwargs = active_session.synth_kwargs_for(backend, console)
@@ -309,20 +315,6 @@ def speak(text: str, console: Any, session: VoiceSession | None = None) -> None:
         "[dim yellow]No TTS backend available — install kokoro: "
         "pip install kokoro[/dim yellow]"
     )
-
-
-def _split_for_speech(text: str) -> list[str]:
-    """Split a reply into sentence-sized chunks for incremental playback."""
-    chunks: list[str] = []
-    pending = ""
-    for sentence in _SENTENCE_BREAK.split(text.strip()):
-        pending = f"{pending} {sentence}".strip()
-        if len(pending) >= _MIN_SPEECH_CHUNK_CHARS:
-            chunks.append(pending)
-            pending = ""
-    if pending:
-        chunks.append(pending)
-    return chunks or [text]
 
 
 def _play_pipelined(

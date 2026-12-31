@@ -189,6 +189,37 @@ class TestSentenceEmitter:
         assert all(len(s) <= 220 for s in spoken)
         emitter.flush()
 
+    def test_ordered_list_marker_is_not_a_sentence(self):
+        """The period of a ``1.`` ordinal must not emit the bare number —
+        the synthesizer would read "one point" as a standalone utterance."""
+        emitter, spoken = self._emitter()
+        emitter.feed("1. premier point.")
+        emitter.flush()
+        assert spoken == ["1. premier point."]
+        assert "1." not in spoken
+
+    def test_ordered_list_items_split_at_real_sentence_ends(self):
+        emitter, spoken = self._emitter()
+        emitter.feed("1. premier point.\n2. second point.\n")
+        emitter.flush()
+        assert spoken == ["1. premier point.", "2. second point."]
+        assert all(not s.strip().rstrip(".").isdigit() for s in spoken)
+
+    def test_numbered_list_after_intro_sentence(self):
+        emitter, spoken = self._emitter()
+        emitter.feed("Voici la liste :\n1. alpha.\n2. beta.")
+        emitter.flush()
+        assert spoken[0] == "Voici la liste :\n1. alpha."
+        assert spoken[1] == "2. beta."
+
+    def test_real_sentence_end_after_number_still_splits(self):
+        """A sentence ending in a small number mid-line keeps splitting —
+        ordinals only skip at line starts."""
+        emitter, spoken = self._emitter()
+        emitter.feed("Il en reste 12. On continue.")
+        emitter.flush()
+        assert spoken == ["Il en reste 12.", "On continue."]
+
 
 class TestMergeToolCallFragments:
     def test_merges_split_arguments(self):

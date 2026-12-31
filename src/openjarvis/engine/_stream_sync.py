@@ -99,8 +99,9 @@ def stream_full_sync(
 # -- sentence emission -------------------------------------------------------
 
 # A sentence ends at terminal punctuation followed by whitespace (mirrors
-# channels/voice.py::_SENTENCE_BREAK and cli/_voice_chat.py).
+# channels/voice.py and cli/_voice_chat.py).
 _SENTENCE_END_RE = re.compile(r"[.!?…]+[\"'”’)\]]*\s+")
+_ORDINAL_MARKER_RE = re.compile(r"(?:^|\n)[ \t]*\d{1,2}$")
 _THINK_TAG_RE = re.compile(r"<think>|</think>", re.IGNORECASE)
 # Sentences longer than this are flushed at the last word boundary so TTS
 # never waits on a paragraph; hard cap avoids unbounded buffering.
@@ -160,6 +161,23 @@ class _ThinkFilter:
         return "".join(out)
 
 
+def _find_sentence_end(text: str) -> "Optional[re.Match]":
+    """First sentence-end match in *text*, skipping ordered-list markers.
+
+    The period of a ``1.`` ordinal at a line start is followed by
+    whitespace, so the plain regex would cut there and emit the bare
+    number as a sentence — the synthesizer then reads "one point" aloud
+    as a standalone utterance. An ordinal is never a sentence end; the
+    search resumes after it.
+    """
+    pos = 0
+    while True:
+        match = _SENTENCE_END_RE.search(text, pos)
+        if match is None or not _ORDINAL_MARKER_RE.search(text[: match.start()]):
+            return match
+        pos = match.end()
+
+
 class SentenceEmitter:
     """Turn a streamed token flow into sentences for a speech callback.
 
@@ -204,7 +222,7 @@ class SentenceEmitter:
 
     def _drain(self, *, final: bool) -> None:
         while True:
-            match = _SENTENCE_END_RE.search(self._sentence)
+            match = _find_sentence_end(self._sentence)
             boundary = match.end() if match else -1
             if boundary == -1 and not final:
                 # Force-flush overlong sentences so playback never stalls on

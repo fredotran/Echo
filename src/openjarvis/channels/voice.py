@@ -71,8 +71,7 @@ def _tone_metrics(samples: Any, sample_rate: int) -> tuple[tuple[float, float, f
     centroid = float((magnitude * freqs).sum() / total / (sample_rate / 2))
     return (low, mid, high), round(min(1.0, centroid), 4)
 # Replies are spoken sentence by sentence so playback starts after the first
-# chunk instead of after the whole reply. Mirrors cli/_voice_chat.py.
-_SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
+# chunk instead of after the whole reply.
 _MIN_SPEECH_CHUNK_CHARS = 20
 
 # How long after the end of playback input stays ignored, so the tail of the
@@ -170,6 +169,25 @@ _BARGE_ACK_PHRASES = (
     "Very well, sir.",
     "Indeed, sir?",
 )
+
+# Dead-air filler (``tool_filler_seconds``): one of these is picked at
+# random when a tool call leaves the turn silent — the "hmm, let me see"
+# a human fills the check-it-and-come-back gap with. Short on purpose:
+# the real answer must never wait long behind the beat.
+_TOOL_FILLER_PHRASES = (
+    "One moment, sir.",
+    "Bear with me.",
+    "Let me check that.",
+    "Hmm — looking into it.",
+    "Right, checking now.",
+    "Just a moment.",
+    "On it — one second.",
+    "Let me see.",
+)
+
+# Tools whose execution is part of the reply pipeline itself rather than
+# visible work — a filler for those would narrate the machinery.
+_FILLER_SKIP_TOOLS = frozenset({"think", "llm", "text_to_speech"})
 
 # Fixed-interval checks alone mostly transcribe Hydro's own voice: the mic
 # hears the TTS bleed for the whole reply, so the absolute floor above
@@ -300,11 +318,40 @@ class VoiceState(str, Enum):
     ERROR = "error"
 
 
+_SPEECH_SENTENCE_END = re.compile(r"[.!?…]+[\"'”’)\]]*\s+")
+_ORDINAL_BEFORE_RE = re.compile(r"(?:^|\s)\d{1,2}$")
+
+
+def _sentence_pieces(text: str) -> List[str]:
+    """Split *text* at sentence ends, skipping enumeration ordinals.
+
+    A small integer immediately followed by a period ("1.", "12.") is
+    almost always a list ordinal, not the end of a sentence — splitting
+    there reads "one point" aloud as a standalone utterance. The cost of
+    a false negative is mild by comparison: a real sentence ending with
+    a small integer simply glues into the next one and plays as a single
+    utterance.
+    """
+    pieces: List[str] = []
+    start = 0
+    for match in _SPEECH_SENTENCE_END.finditer(text):
+        if _ORDINAL_BEFORE_RE.search(text[: match.start()]):
+            continue
+        piece = text[start : match.end()].strip()
+        if piece:
+            pieces.append(piece)
+        start = match.end()
+    tail = text[start:].strip()
+    if tail:
+        pieces.append(tail)
+    return pieces
+
+
 def split_for_speech(text: str) -> List[str]:
     """Split a reply into sentence-sized chunks for incremental playback."""
     chunks: List[str] = []
     pending = ""
-    for sentence in _SENTENCE_BREAK.split(text.strip()):
+    for sentence in _sentence_pieces(text.strip()):
         pending = f"{pending} {sentence}".strip()
         if len(pending) >= _MIN_SPEECH_CHUNK_CHARS:
             chunks.append(pending)
@@ -373,17 +420,70 @@ def _flatten_markdown_tables(text: str) -> str:
     return "\n".join(out)
 
 
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-+*•]|\d{1,2}[.)])\s+(.*)$")
+
+
+def _list_item_text(line: str) -> Optional[str]:
+    """Item text when *line* is a markdown list entry, else None.
+
+    Bullet (``-``/``*``/``+``/``•``) and ordered (``1.``/``2)``) markers
+    both count; a leading task-list checkbox is dropped. The trailing
+    sentence period is stripped so items can rejoin a single enumeration
+    without reading "point" after every entry.
+    """
+    match = _LIST_ITEM_RE.match(line)
+    if not match:
+        return None
+    item = re.sub(r"^\[[ xX]\]\s+", "", match.group(1)).strip()
+    return item.rstrip(".") or None
+
+
+def _flatten_lists(text: str) -> str:
+    """Rewrite runs of markdown list lines as one spoken enumeration.
+
+    ``- alpha\\n- beta\\n- gamma`` becomes ``alpha, beta, gamma.`` — the
+    commas give the synthesizer natural breaths and the terminal period
+    makes the group a sentence the splitter can pause after, instead of
+    markers read aloud ("one point") or items glued into a breathless
+    run-on by the whitespace collapse. A lone item simply loses its
+    marker and gains the period every spoken sentence needs. Blank lines
+    and ordinary lines close the group, so two separated lists stay two
+    sentences. Runs while newlines are still intact.
+    """
+    out: List[str] = []
+    items: List[str] = []
+
+    def flush() -> None:
+        if items:
+            out.append(", ".join(items) + ".")
+            items.clear()
+
+    for line in text.split("\n"):
+        item = _list_item_text(line)
+        if item is None:
+            flush()
+            out.append(line)
+        else:
+            items.append(item)
+    flush()
+    return "\n".join(out)
+
+
 def speakable_text(text: str) -> str:
     """Strip markup that must not be read aloud (markdown, code, links)."""
     text = re.sub(r"```[^\n]*\n?.*?```", " ", text, flags=re.DOTALL)
     text = re.sub(r"`([^`]*)`", r"\1", text)
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"https?://\S+", "lien", text)
-    # Headings, bullets and quotes at line starts — but never hyphens inside
-    # words ("est-il" must survive).
-    text = re.sub(r"(?m)^\s*[#>\-+•*]+\s+", "", text)
-    text = re.sub(r"[*_]+", "", text)
+    # Horizontal-rule lines ("---", "***") — decoration, nothing to say.
+    # Before the list flattening so "- - -" is never read as a list item.
+    text = re.sub(r"(?m)^\s*[-*_]\s*([-*_]\s*){2,}$", "", text)
     text = _flatten_markdown_tables(text)
+    text = _flatten_lists(text)
+    # Headings and quotes at line starts — but never hyphens inside words
+    # ("est-il" must survive). List markers are already gone by here.
+    text = re.sub(r"(?m)^\s*[#>]+\s+", "", text)
+    text = re.sub(r"[*_]+", "", text)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
@@ -745,6 +845,22 @@ class VoiceChannel(BaseChannel):
         self.confirm_callback: Optional[Callable[[str], bool]] = self._confirm_tool_call
         self._confirm_lock = threading.Lock()
 
+        # Dead-air fillers: TOOL_CALL_START arms a timer; if it fires while
+        # the turn is still silent, one filler beat plays. The counter
+        # tracks overlapping calls so the timers are only cancelled once
+        # every parallel call has ended; ``_filler_spoken`` caps the noise
+        # at one beat per turn (reset in ``_handle_utterance``). Events are
+        # only relevant while a voice turn is being processed — background
+        # managed-agent ticks also publish them, so arming gates on the
+        # PROCESSING state and firing re-checks it.
+        self._filler_lock = threading.Lock()
+        self._filler_timers: List[threading.Timer] = []
+        self._filler_running = 0
+        self._filler_spoken = False
+        if bus is not None:
+            bus.subscribe(EventType.TOOL_CALL_START, self._on_tool_fill_start)
+            bus.subscribe(EventType.TOOL_CALL_END, self._on_tool_fill_end)
+
         # Exit phrase (``exit_phrase``): set when the shutdown command is
         # heard — owners poll ``exit_requested`` (the hydro CLI does) or
         # assign ``on_exit`` to react on the voice thread.
@@ -806,6 +922,7 @@ class VoiceChannel(BaseChannel):
         self._stop_event.set()
         self._speech_stop.set()
         self._speak_abort.set()
+        self._cancel_tool_fillers()
         self._stop_barge_listener()
         thread = self._thread
         if thread is not None and thread.is_alive():
@@ -1574,6 +1691,8 @@ class VoiceChannel(BaseChannel):
             metadata={"wake_backend": self._voice_cfg.wake_backend},
         )
         self.sentence_callback = self._speak_stream_sentence
+        with self._filler_lock:
+            self._filler_spoken = False
         self._tasks.begin(text)
         try:
             for handler in self._handlers:
@@ -1587,6 +1706,7 @@ class VoiceChannel(BaseChannel):
         self._after_turn()
 
     def _after_turn(self) -> None:
+        self._cancel_tool_fillers()
         if self._stop_event.is_set():
             return
         barged = self._turn_barged
@@ -1595,6 +1715,107 @@ class VoiceChannel(BaseChannel):
             self._begin_listening(follow_up=True, barged=barged)
         else:
             self._enter_idle()
+
+    # -- dead-air fillers while tools run --------------------------------------
+
+    def _tool_filler_text(self) -> str:
+        """Filler beat: configured phrase(s), else a random built-in.
+
+        Same knob pattern as ``exit_reply``: empty/unset draws from
+        ``_TOOL_FILLER_PHRASES``; a string is spoken verbatim; a non-empty
+        list picks randomly; an empty list silences fillers.
+        """
+        raw = getattr(self._voice_cfg, "tool_fillers", "")
+        if isinstance(raw, (list, tuple)):
+            phrases = [str(p).strip() for p in raw if str(p).strip()]
+            return random.choice(phrases) if phrases else ""
+        text = str(raw or "").strip()
+        return text or random.choice(_TOOL_FILLER_PHRASES)
+
+    def _cancel_tool_fillers(self) -> None:
+        """Drop every pending filler timer (turn end, shutdown)."""
+        with self._filler_lock:
+            for timer in self._filler_timers:
+                timer.cancel()
+            self._filler_timers.clear()
+            self._filler_running = 0
+
+    def _on_tool_fill_start(self, event: Any) -> None:
+        """Arm the dead-air timer for a tool call, when fillers apply."""
+        tool = str(event.data.get("tool") or "")
+        if not tool or tool in _FILLER_SKIP_TOOLS:
+            return
+        seconds = float(getattr(self._voice_cfg, "tool_filler_seconds", 0) or 0)
+        if seconds <= 0 or self._stop_event.is_set():
+            return
+        if self._state not in (VoiceState.PROCESSING, VoiceState.SPEAKING):
+            # Background managed-agent ticks publish the same events; only
+            # a voice turn can have dead air worth filling. SPEAKING counts:
+            # the state flips when the model narrates before the call, and
+            # the tool's silence that follows is exactly the gap to fill.
+            return
+        with self._filler_lock:
+            self._filler_running += 1
+            timer = threading.Timer(seconds, self._fire_tool_filler)
+            timer.daemon = True
+            self._filler_timers.append(timer)
+            timer.start()
+
+    def _on_tool_fill_end(self, event: Any) -> None:
+        """Tool finished — cancel fillers once no parallel call remains."""
+        tool = str(event.data.get("tool") or "")
+        if not tool or tool in _FILLER_SKIP_TOOLS:
+            return
+        with self._filler_lock:
+            if self._filler_running == 0:
+                # END whose START was never counted (e.g. a background
+                # agent's call published while no voice turn was active)
+                # must not cancel a legitimately armed filler.
+                return
+            self._filler_running -= 1
+            if self._filler_running > 0:
+                return
+            for timer in self._filler_timers:
+                timer.cancel()
+            self._filler_timers.clear()
+
+    def _fire_tool_filler(self) -> None:
+        """Speak one filler beat if the turn is still genuinely silent.
+
+        Runs on the timer thread long after arming, so every condition is
+        re-checked here: the turn must still be processing (not answered,
+        not ended), nothing may be playing or queued, no filler may have
+        fired this turn yet, and speech that ended moments ago — a "let
+        me check" the model streamed itself — already covers the gap.
+        """
+        try:
+            if self._stop_event.is_set() or self._speech_stop.is_set():
+                return
+            if self._state not in (VoiceState.PROCESSING, VoiceState.SPEAKING):
+                return
+            if isinstance(self._voice_cfg.tool_fillers, (list, tuple)) and not [
+                p for p in self._voice_cfg.tool_fillers if str(p).strip()
+            ]:
+                return  # explicit empty array: fillers silenced
+            with self._speech_cond:
+                if self._speech_inflight > 0:
+                    return
+            with self._spoken_lock:
+                now_playing = self._spoken_now is not None
+                recent_end = self._spoken_recent[-1][1] if self._spoken_recent else 0.0
+            if now_playing or time.time() - recent_end < 2.5:
+                return
+            text = self._tool_filler_text()
+            if not text:
+                return
+            with self._filler_lock:
+                if self._filler_spoken:
+                    return
+                self._filler_spoken = True
+            logger.info("Dead air during tool call — speaking filler %r", text)
+            self._enqueue_speech(text, trail_pause=True)
+        except Exception:
+            logger.debug("Tool filler failed", exc_info=True)
 
     def _farewell_text(self) -> str:
         """Exit reply: configured phrase(s), else a random built-in farewell.

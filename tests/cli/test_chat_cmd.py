@@ -341,6 +341,49 @@ class TestVoiceInput:
         assert backend.synthesize.call_count == 2
         assert play.call_count == 2
 
+    def _speak_capture(self, text: str) -> list[str]:
+        """Run speak() against a fake TTS backend; return synthesized texts."""
+        from openjarvis.core.registry import TTSRegistry
+
+        backend = MagicMock()
+        backend.health.return_value = True
+        backend.synthesize.return_value = SimpleNamespace(
+            audio=b"wav",
+            sample_rate=24000,
+        )
+        session = VoiceSession(JarvisConfig())
+        factory = MagicMock(return_value=backend)
+        with (
+            patch.object(TTSRegistry, "contains", return_value=True),
+            patch.object(TTSRegistry, "get", return_value=factory),
+            patch("openjarvis.speech.voice_io.play_wav"),
+        ):
+            speak(text, MagicMock(), session)
+        return [call.args[0] for call in backend.synthesize.call_args_list]
+
+    def test_speak_flattens_lists_like_the_voice_channel(self) -> None:
+        synthesized = self._speak_capture("Voici.\n- alpha\n- beta\n- gamma")
+        joined = " ".join(synthesized)
+        assert "alpha, beta, gamma." in joined
+        assert "-" not in synthesized[0][:2]  # no bullet marker read aloud
+
+    def test_speak_never_reads_bare_ordinals(self) -> None:
+        synthesized = self._speak_capture("1. premier point.\n2. second point.")
+        assert synthesized, "nothing was synthesized"
+        assert all(chunk.strip() not in {"1.", "2."} for chunk in synthesized)
+        assert "premier point" in " ".join(synthesized)
+
+    def test_speak_strips_markup_before_synthesis(self) -> None:
+        synthesized = self._speak_capture("**Bonjour** `monde` — voilà.")
+        joined = " ".join(synthesized)
+        assert "*" not in joined
+        assert "`" not in joined
+        assert "Bonjour monde" in joined
+
+    def test_speak_skips_code_only_replies(self) -> None:
+        synthesized = self._speak_capture("```python\nprint('hello')\n```")
+        assert synthesized == []
+
 
 class TestChatAgents:
     def test_direct_chat_injects_auto_memory_facts(self, tmp_path) -> None:

@@ -10,6 +10,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Human-sounding speech rhythm: spoken lists and dead-air fillers.** Markdown
+lists no longer reach the synthesizer as markup — runs of list lines are
+rewritten as one punctuated enumeration ("alpha, beta, gamma."), so commas
+breathe and ordered-list markers ("1.") are never read aloud as "one point".
+The interactive chat voice output (`jarvis chat`) now shares the same
+speakable-text pipeline instead of its own drifting copy. While a tool call
+runs, the turn no longer freezes in silence: after
+`channel.voice.tool_filler_seconds` (default 2.0, 0 disables) one filler
+beat plays — "One moment, sir." — at most once per turn, never over speech
+already playing or just finished. `channel.voice.tool_fillers` customizes
+the phrase pool (string verbatim, TOML array for random picks, `[]` to
+silence fillers entirely).
+
 **Coder voice queue and task controls.** Hydro stores approved voice Coder
 requests individually in a persistent FIFO queue and returns to conversation
 after dispatch. One explicit confirmation normally covers preparation and

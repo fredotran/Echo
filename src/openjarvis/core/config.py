@@ -1526,6 +1526,17 @@ class VoiceChannelConfig:
     # take twice the base, "." and "!" take it once — questions and trailing
     # thoughts breathe longer, like a human speaker.
     sentence_pause_ms: int = 0
+    # Dead-air filler while a tool runs: when a tool call leaves the turn
+    # silent for this many seconds, one short beat ("One moment, sir.") is
+    # spoken so the assistant sounds engaged rather than frozen. The filler
+    # fires at most once per turn, never over speech already playing or
+    # just finished, and fast tools never trigger it — the timer is
+    # cancelled when the call ends. 0 disables.
+    tool_filler_seconds: float = 2.0
+    # Filler phrase pool: empty picks one of the built-in beats at random;
+    # a string is spoken verbatim every time; a TOML array picks randomly
+    # from your own list; an empty array silences fillers entirely.
+    tool_fillers: str | list[str] = ""
     # How long input stays ignored after playback ends, so the tail of the
     # assistant's own voice decaying in the room cannot trigger a new turn.
     # Raise it on loud speakers / reverberant rooms; lower it for headphones.

@@ -215,6 +215,12 @@ exit_reply = ""              # spoken before exit: empty = random built-in
                             # [] = exit silently
 barge_in_timeout_seconds = 2.0  # max wait for your answer after the ack
 sentence_pause_ms = 0       # pause between spoken sentences ("?"/"…" take 2x)
+tool_filler_seconds = 2.0   # dead-air filler while a tool runs: after this
+                            # many silent seconds, one short beat ("One
+                            # moment, sir.") — at most once per turn; 0 disables
+tool_fillers = ""           # filler phrase pool: "" picks a built-in beat at
+                            # random; a string is spoken verbatim; a TOML
+                            # array picks from your own list; [] silences fillers
 post_playback_gate_seconds = 0.4  # mic muted this long after speech ends —
                             # raise on loud speakers, lower for headphones
 self_echo_suppression = true   # refuse trigger matches that appear verbatim
@@ -415,6 +421,16 @@ text channels.
   generation, which is what used to sound like stuttering. Set
   `sentence_pause_ms` (e.g. `150`) if you want a more human rhythm between
   sentences.
+- **Spoken lists.** Markdown lists never reach the synthesizer as markup:
+  runs of list lines are rewritten as one punctuated enumeration
+  ("alpha, beta, gamma.") — the commas breathe and the group ends as a
+  sentence — and ordered-list markers ("1.") are never emitted as
+  standalone "sentences" the synthesizer would read as "one point".
+- **Dead-air fillers.** While a tool call runs, the turn can go silent for
+  seconds — the assistant sounds frozen. After `tool_filler_seconds` of
+  silence one filler beat plays ("One moment, sir."), at most once per
+  turn, never over speech already playing or just finished, and never for
+  pipeline-internal tools. Fast tools never trigger it.
 - **Preroll.** The half second of audio just before detection is kept so the
   first syllables of your sentence are not clipped, and a leading wake word
   is stripped from the transcript.
