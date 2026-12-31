@@ -1395,8 +1395,12 @@ class VoiceChannel(BaseChannel):
             # pause would defer it arbitrarily.
             self._eot_next_eval = 0.0
             self._eot_complete_pending = False
-        else:
+        elif level < self._voice_cfg.silence_threshold * 0.6:
             self._silence_frames += 1
+        # Hysteresis band (0.6x–1x the threshold): trailing syllables and
+        # unvoiced consonants dip into it while the speaker is still talking.
+        # Marginal frames neither reset nor grow the silence counter, so the
+        # measured pause tracks the perceptual one instead of starting early.
 
         elapsed = time.monotonic() - self._utterance_started_at
         if not self._speech_started:

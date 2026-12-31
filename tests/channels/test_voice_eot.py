@@ -257,3 +257,38 @@ def test_no_evaluation_before_speech_starts(monkeypatch):
     assert detector.calls == 0
     assert not handled.is_set()
     channel.disconnect()
+
+
+def test_hysteresis_band_does_not_count_marginal_frames(monkeypatch):
+    """Frames in the hysteresis band (0.6x-1x the silence threshold) are
+    trailing syllables, not pauses: they neither reset nor grow the
+    silence counter, so quiet speech tails don't inflate the pause."""
+    import struct as _struct
+
+    channel, capture, stt, detector = _make_eot_channel(
+        monkeypatch, [0.9, 0.9], silence_seconds=0.5, eot_enabled=False
+    )
+    handled = threading.Event()
+
+    def handler(cm):
+        handled.set()
+
+    channel.on_message(handler)
+    channel.connect()
+
+    marginal = _struct.pack(f"{1280}h", *([350] * 1280))  # 300 < 350 < 500
+    capture.feed(WAKE)
+    for _ in range(3):
+        capture.feed(SPEECH)
+    # A long stretch of marginal frames: without hysteresis these count as
+    # silence and the fixed 0.5s budget would close the turn mid-speech.
+    for _ in range(12):
+        capture.feed(marginal)
+    for _ in range(2):
+        capture.feed(SPEECH)
+
+    import time
+
+    time.sleep(1.0)
+    assert not handled.is_set(), "marginal frames were counted as silence"
+    channel.disconnect()

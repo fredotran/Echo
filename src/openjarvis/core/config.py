@@ -1469,10 +1469,13 @@ class VoiceChannelConfig:
     # re-evaluation, because speakers pause after clauses that merely sound
     # finished and the model cannot read intent.
     eot_threshold: float = 0.7
-    # Pause length that triggers the first end-of-turn evaluation. Too low
-    # (under ~0.5 s) evaluates inside normal articulation rhythm and even a
-    # correct "complete" verdict cuts speakers who were simply breathing.
-    eot_trigger_seconds: float = 0.6
+    # Pause length that triggers the first end-of-turn evaluation — this is
+    # effectively the commit floor, since one confirmation re-evaluation
+    # follows before the turn can end. Keep it at or above the silence
+    # budget you would otherwise have used: the model was trained mostly on
+    # English prosody, and in languages like French every accentual group
+    # ends with a pitch drop it confidently mistakes for end-of-turn.
+    eot_trigger_seconds: float = 1.0
     # Hard cap on pause length when the model keeps answering "incomplete":
     # nobody waits forever mid-turn.
     eot_max_seconds: float = 4.0
