@@ -1469,9 +1469,18 @@ class VoiceChannelConfig:
     # re-evaluation, because speakers pause after clauses that merely sound
     # finished and the model cannot read intent.
     eot_threshold: float = 0.7
-    # Pause length that triggers the first end-of-turn evaluation — this is
-    # effectively the commit floor, since one confirmation re-evaluation
-    # follows before the turn can end. Keep it at or above the silence
+    # Endpointing mode: "hold" (default) never lets the model cut a turn —
+    # the fixed silence budget decides, and the model only extends pauses it
+    # judges incomplete. "commit" additionally lets a persistent "complete"
+    # verdict end the turn early; it misfires on speakers whose thinking
+    # pauses follow complete-sounding clauses (the conjunction that would
+    # betray continuation only comes after the pause, so audio-only models
+    # cannot predict it).
+    eot_mode: str = "hold"
+    # Pause length that triggers the first end-of-turn evaluation in commit
+    # mode — effectively the commit floor, since one confirmation
+    # re-evaluation follows before the turn can end. Unused in hold mode,
+    # where the first evaluation happens at silence_seconds. Keep it at or above the silence
     # budget you would otherwise have used: the model was trained mostly on
     # English prosody, and in languages like French every accentual group
     # ends with a pitch drop it confidently mistakes for end-of-turn.

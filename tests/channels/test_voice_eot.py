@@ -40,6 +40,7 @@ class FakeEOT:
 
 def _make_eot_channel(monkeypatch, probabilities, **cfg_overrides):
     cfg_overrides.setdefault("eot_enabled", True)
+    cfg_overrides.setdefault("eot_mode", "commit")
     cfg_overrides.setdefault("eot_trigger_seconds", 0.3)
     cfg_overrides.setdefault("eot_max_seconds", 0.8)
     cfg_overrides.setdefault("eot_reeval_seconds", 0.3)
@@ -291,4 +292,121 @@ def test_hysteresis_band_does_not_count_marginal_frames(monkeypatch):
 
     time.sleep(1.0)
     assert not handled.is_set(), "marginal frames were counted as silence"
+    channel.disconnect()
+
+
+def _drive_silence(capture, frames):
+    for _ in range(frames):
+        capture.feed(SILENCE)
+
+
+def test_hold_mode_never_commits_before_budget(monkeypatch):
+    """The whole point of hold mode: even a maximally confident 'complete'
+    verdict cannot end the turn before the fixed silence budget elapses."""
+    channel, capture, stt, detector = _make_eot_channel(
+        monkeypatch, [0.99, 0.99], silence_seconds=1.0, eot_mode="hold"
+    )
+    handled = threading.Event()
+    channel.on_message(lambda cm: handled.set())
+    channel.connect()
+
+    capture.feed(WAKE)
+    for _ in range(3):
+        capture.feed(SPEECH)
+    # 0.72s of measured pause — under the 1.0s budget despite confident verdicts.
+    _drive_silence(capture, 9)
+
+    import time
+
+    time.sleep(0.8)
+    assert not handled.is_set()
+    assert detector.calls == 0, "the model must not even be evaluated before the budget"
+    channel.disconnect()
+
+
+def test_hold_mode_commits_at_budget_when_complete(monkeypatch):
+    """Once the budget elapses, a 'complete' verdict commits the turn —
+    matching the latency the fixed budget would have had anyway."""
+    channel, capture, stt, detector = _make_eot_channel(
+        monkeypatch, [0.9], silence_seconds=0.4, eot_mode="hold"
+    )
+    done = threading.Event()
+    channel.on_message(lambda cm: done.set())
+    channel.connect()
+
+    capture.feed(WAKE)
+    for _ in range(3):
+        capture.feed(SPEECH)
+    _drive_silence(capture, 30)
+
+    assert done.wait(2.0)
+    assert stt.calls
+    channel.disconnect()
+
+
+def test_hold_mode_extends_incomplete_pause(monkeypatch):
+    """A confident 'incomplete' verdict at budget expiry holds the turn open
+    so the speaker can resume — the one job the model keeps in hold mode."""
+    channel, capture, stt, detector = _make_eot_channel(
+        monkeypatch, [0.1, 0.9], silence_seconds=0.4, eot_mode="hold"
+    )
+    turns = []
+    done = threading.Event()
+
+    def handler(cm):
+        turns.append(cm.content)
+        done.set()
+
+    channel.on_message(handler)
+    channel.connect()
+
+    capture.feed(WAKE)
+    for _ in range(3):
+        capture.feed(SPEECH)
+    _drive_silence(capture, 8)  # past the 0.4s budget — first eval: incomplete
+    for _ in range(2):
+        capture.feed(SPEECH)  # speaker resumes inside the held pause window
+    _drive_silence(capture, 30)  # second pause: 'complete' verdict commits
+
+    assert done.wait(2.0)
+    assert detector.calls == 2
+    channel.disconnect()
+
+
+def test_hold_mode_max_seconds_caps_extension(monkeypatch):
+    """Even an endless stream of 'incomplete' verdicts cannot hold the pause
+    past eot_max_seconds."""
+    channel, capture, stt, detector = _make_eot_channel(
+        monkeypatch, [0.1, 0.1, 0.1, 0.1], silence_seconds=0.4, eot_mode="hold",
+        eot_max_seconds=1.0,
+    )
+    done = threading.Event()
+    channel.on_message(lambda cm: done.set())
+    channel.connect()
+
+    capture.feed(WAKE)
+    for _ in range(3):
+        capture.feed(SPEECH)
+    _drive_silence(capture, 40)
+
+    assert done.wait(2.0)
+    channel.disconnect()
+
+
+def test_hold_mode_inference_failure_commits_after_budget(monkeypatch):
+    """If inference breaks once the budget has already elapsed, the turn
+    commits — fail closed, never an endless hang."""
+    channel, capture, stt, detector = _make_eot_channel(
+        monkeypatch, [-1.0], silence_seconds=0.4, eot_mode="hold"
+    )
+    done = threading.Event()
+    channel.on_message(lambda cm: done.set())
+    channel.connect()
+
+    capture.feed(WAKE)
+    for _ in range(3):
+        capture.feed(SPEECH)
+    _drive_silence(capture, 30)
+
+    assert done.wait(2.0)
     channel.disconnect()

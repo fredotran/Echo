@@ -1444,6 +1444,8 @@ class VoiceChannel(BaseChannel):
         detector = self._get_eot()
         if detector is None or not self._speech_started or self._eot_broken_turn:
             return silence_elapsed >= cfg.silence_seconds
+        if cfg.eot_mode == "hold":
+            return self._eot_hold_decision(silence_elapsed, cfg, detector)
         if silence_elapsed < cfg.eot_trigger_seconds:
             return False
         if silence_elapsed >= cfg.eot_max_seconds:
@@ -1466,6 +1468,35 @@ class VoiceChannel(BaseChannel):
         else:
             self._eot_complete_pending = False
         return False
+
+    def _eot_hold_decision(self, silence_elapsed, cfg, detector) -> bool:
+        """Hold-only endpointing: the model can delay a commit, never cause one.
+
+        The fixed ``silence_seconds`` budget decides when a pause becomes a
+        commit candidate, exactly like the historical RMS endpointing — the
+        worst case is therefore never worse than the legacy behavior. Only a
+        pause the model judges *incomplete* is held open, re-evaluated as it
+        grows, until ``eot_max_seconds`` caps the wait. "Complete" verdicts
+        are not actionable: speakers pause after clauses that merely sound
+        finished and continue with a conjunction, which audio-only models
+        cannot predict — so trusting them cuts speakers mid-sentence.
+        """
+        if silence_elapsed < cfg.silence_seconds:
+            return False
+        if silence_elapsed >= cfg.eot_max_seconds:
+            return True
+        if silence_elapsed < self._eot_next_eval:
+            return False
+        prob = detector.predict(list(self._utterance))
+        if prob < 0:
+            # Inference failure with the budget already elapsed — commit.
+            self._eot_broken_turn = True
+            return True
+        logger.debug(
+            "End-of-turn hold probability %.3f after %.2fs pause", prob, silence_elapsed
+        )
+        self._eot_next_eval = silence_elapsed + cfg.eot_reeval_seconds
+        return prob >= cfg.eot_threshold
 
     def _begin_listening(self, *, follow_up: bool, barged: bool = False) -> None:
         self._last_user_text = ""
