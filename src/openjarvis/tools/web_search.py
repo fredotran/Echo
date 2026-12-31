@@ -24,7 +24,6 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any
-from urllib.parse import urljoin
 
 from openjarvis import __version__
 from openjarvis.core.registry import ToolRegistry
@@ -76,8 +75,6 @@ YOUCOM_USER_AGENT = (
     f"openjarvis/{__version__} youdotcom-integration/open-jarvis-openjarvis"
 )
 
-_MAX_FETCH_REDIRECTS = 5
-_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 
 # Keyless tier exhaustion (402) and per-IP throttling (429) both mean "get a
 # key", which is a different remedy from a generic HTTP failure.
@@ -187,7 +184,9 @@ class WebSearchTool(BaseTool):
             name="web_search",
             description=(
                 "Search the web for current information."
-                " Returns relevant search results."
+                " Returns short result snippets — signposts, not sources."
+                " To answer from a result, read its page with the web_fetch"
+                " tool and reformulate the content in your own words."
             ),
             parameters={
                 "type": "object",
@@ -236,70 +235,22 @@ class WebSearchTool(BaseTool):
     @staticmethod
     def _normalize_url(url: str) -> str:
         """Convert known PDF URLs to their HTML equivalents."""
-        import re as _re
+        from openjarvis.tools._web_extract import normalize_url
 
-        # arxiv: /pdf/ID → /abs/ID (abstract page with full metadata)
-        m = _re.match(r"(https?://arxiv\.org)/pdf/(.+?)(?:\.pdf)?$", url)
-        if m:
-            return f"{m.group(1)}/abs/{m.group(2)}"
-        return url
+        return normalize_url(url)
 
     @staticmethod
     def _fetch_url(url: str, max_chars: int = 6000) -> str:
-        """Fetch a URL and return extracted text after checking each redirect."""
-        import re as _re
+        """Fetch a URL and return extracted text after checking each redirect.
 
-        import httpx
+        The fetch/extraction machinery lives in
+        :mod:`openjarvis.tools._web_extract`, shared with the ``web_fetch``
+        tool: JSON-LD structured data first, readability fallback, streamed
+        byte-capped download with per-hop SSRF checks.
+        """
+        from openjarvis.tools._web_extract import fetch_and_extract
 
-        url = WebSearchTool._normalize_url(url)
-        current_url = url.strip()
-        # One client preserves cookie scope across redirect hops. Its lifetime
-        # is limited to this fetch so unrelated requests do not share cookies.
-        with httpx.Client(
-            follow_redirects=False,
-            timeout=30.0,
-            headers={
-                "User-Agent": "Mozilla/5.0 (compatible; OpenJarvis/1.0; +https://github.com/openjarvis)"
-            },
-        ) as client:
-            for _ in range(_MAX_FETCH_REDIRECTS + 1):
-                ssrf_error = check_ssrf(current_url)
-                if ssrf_error:
-                    raise ValueError(ssrf_error)
-                resp = client.get(current_url)
-                if resp.status_code not in _REDIRECT_STATUS_CODES:
-                    resp.raise_for_status()
-                    break
-                location = resp.headers.get("location", "")
-                if not location:
-                    resp.raise_for_status()
-                    break
-                current_url = urljoin(str(resp.url), location)
-            else:
-                raise ValueError(
-                    f"URL exceeded the maximum of {_MAX_FETCH_REDIRECTS} redirects"
-                )
-        content_type = resp.headers.get("content-type", "")
-        if "application/pdf" in content_type:
-            return (
-                "[This URL points to a PDF file which"
-                f" cannot be read directly. URL: {url}]"
-            )
-        html = resp.text
-        # Strip script/style tags and their contents
-        html = _re.sub(
-            r"<(script|style)[^>]*>.*?</\1>",
-            "",
-            html,
-            flags=_re.DOTALL | _re.IGNORECASE,
-        )
-        # Strip HTML tags
-        text = _re.sub(r"<[^>]+>", " ", html)
-        # Collapse whitespace
-        text = _re.sub(r"\s+", " ", text).strip()
-        if len(text) > max_chars:
-            text = text[:max_chars] + "\n\n[Content truncated]"
-        return text
+        return fetch_and_extract(url, max_chars=max_chars)
 
     def _youcom_request(self, path_is_keyed: bool) -> tuple[str, dict[str, str]]:
         """Pick the You.com endpoint and its headers together.

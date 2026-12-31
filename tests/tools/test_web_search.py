@@ -445,17 +445,22 @@ class TestUrlFetching:
         import openjarvis.tools.web_search as _ws
 
         monkeypatch.setattr(_ws, "check_ssrf", lambda url: None)
+        import openjarvis.tools._web_extract as _we
+
+        monkeypatch.setattr(_we, "check_ssrf", lambda url: None)
 
     def test_fetch_url_success(self, monkeypatch):
         """Mocked HTTP GET returns HTML, stripped to text."""
         import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body><p>Hello world</p></body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="<html><body><p>Hello world</p></body></html>",
+                headers={"content-type": "text/html"}
+            )
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         content = WebSearchTool._fetch_url("https://example.com")
         assert "Hello world" in content
@@ -464,11 +469,13 @@ class TestUrlFetching:
         import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><script>var x=1;</script><body>Content</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="<html><script>var x=1;</script><body>Content</body></html>",
+                headers={"content-type": "text/html"}
+            )
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         content = WebSearchTool._fetch_url("https://example.com")
         assert "var x" not in content
@@ -478,11 +485,13 @@ class TestUrlFetching:
         import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "<p>" + "x" * 10000 + "</p>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="<p>" + "x" * 10000 + "</p>",
+                headers={"content-type": "text/html"}
+            )
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         content = WebSearchTool._fetch_url("https://example.com", max_chars=100)
         assert len(content) < 200
@@ -492,11 +501,13 @@ class TestUrlFetching:
         import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "%PDF-1.4 binary data"
-        mock_resp.headers = {"content-type": "application/pdf"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="%PDF-1.4 binary data",
+                headers={"content-type": "application/pdf"}
+            )
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         content = WebSearchTool._fetch_url("https://example.com/file.pdf")
         assert "PDF" in content
@@ -510,6 +521,9 @@ class TestFetchRedirectSession:
 
         guard = MagicMock(return_value=None)
         monkeypatch.setattr(web_search, "check_ssrf", guard)
+        import openjarvis.tools._web_extract as _we
+
+        monkeypatch.setattr(_we, "check_ssrf", guard)
         return guard
 
     @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
@@ -635,17 +649,22 @@ class TestExecuteWithUrl:
         import openjarvis.tools.web_search as _ws
 
         monkeypatch.setattr(_ws, "check_ssrf", lambda url: None)
+        import openjarvis.tools._web_extract as _we
+
+        monkeypatch.setattr(_we, "check_ssrf", lambda url: None)
 
     def test_execute_with_url_query(self, monkeypatch):
         """When query is a URL, fetch instead of search."""
         import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body>Page content here</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="<html><body>Page content here</body></html>",
+                headers={"content-type": "text/html"}
+            )
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         tool = WebSearchTool(api_key="test-key")
         result = tool.execute(query="https://example.com/article")
@@ -658,11 +677,13 @@ class TestExecuteWithUrl:
         import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body>Article text</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="<html><body>Article text</body></html>",
+                headers={"content-type": "text/html"}
+            )
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         tool = WebSearchTool(api_key="test-key")
         result = tool.execute(query="Summarize https://example.com/article please")
@@ -678,6 +699,9 @@ class TestExecuteWithUrl:
             "check_ssrf",
             lambda url: "private IP blocked",
         )
+        import openjarvis.tools._web_extract as _we
+
+        monkeypatch.setattr(_we, "check_ssrf", lambda url: "private IP blocked")
 
         tool = WebSearchTool(api_key="test-key")
         result = tool.execute(query="http://169.254.169.254/metadata")
@@ -689,11 +713,10 @@ class TestExecuteWithUrl:
         import httpx
 
         self._mock_ssrf(monkeypatch)
-        monkeypatch.setattr(
-            httpx.Client,
-            "get",
-            MagicMock(side_effect=httpx.HTTPError("Connection failed")),
-        )
+        def handler(transport, request):
+            raise httpx.HTTPError("Connection failed")
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         tool = WebSearchTool(api_key="test-key")
         result = tool.execute(query="https://example.com/broken")
@@ -732,6 +755,9 @@ class TestExecuteWithUrl:
             lambda self, request: handler(request),
         )
         monkeypatch.setattr(_ws, "check_ssrf", guard)
+        import openjarvis.tools._web_extract as _we
+
+        monkeypatch.setattr(_we, "check_ssrf", guard)
         result = WebSearchTool(engine="youcom").execute(
             query="https://public.example.com/start"
         )
@@ -775,6 +801,9 @@ class TestExecuteWithUrl:
             lambda self, request: handler(request),
         )
         monkeypatch.setattr(_ws, "check_ssrf", guard)
+        import openjarvis.tools._web_extract as _we
+
+        monkeypatch.setattr(_we, "check_ssrf", guard)
         result = WebSearchTool(engine="youcom").execute(
             query="https://public.example.com/start"
         )
@@ -1414,6 +1443,9 @@ class TestFirecrawlScrapeExtraction:
         import openjarvis.tools.web_search as _ws
 
         monkeypatch.setattr(_ws, "check_ssrf", lambda url: None)
+        import openjarvis.tools._web_extract as _we
+
+        monkeypatch.setattr(_we, "check_ssrf", lambda url: None)
 
     def _mock_scrape(self, monkeypatch, markdown):
         import httpx
@@ -1484,11 +1516,13 @@ class TestFirecrawlScrapeExtraction:
         monkeypatch.setattr(
             httpx, "post", MagicMock(side_effect=AssertionError("must not be called"))
         )
-        resp = MagicMock()
-        resp.text = "<html><body>Local text</body></html>"
-        resp.headers = {"content-type": "text/html"}
-        resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="<html><body>Local text</body></html>",
+                headers={"content-type": "text/html"}
+            )
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         result = WebSearchTool(engine="firecrawl").execute(
             query="https://example.com/a"
@@ -1504,11 +1538,13 @@ class TestFirecrawlScrapeExtraction:
         monkeypatch.setattr(
             httpx, "post", MagicMock(side_effect=httpx.ConnectError("down"))
         )
-        resp = MagicMock()
-        resp.text = "<html><body>Local text</body></html>"
-        resp.headers = {"content-type": "text/html"}
-        resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="<html><body>Local text</body></html>",
+                headers={"content-type": "text/html"}
+            )
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         result = WebSearchTool(engine="firecrawl").execute(
             query="https://example.com/a"
@@ -1524,6 +1560,9 @@ class TestFirecrawlScrapeExtraction:
         import openjarvis.tools.web_search as _ws
 
         monkeypatch.setattr(_ws, "check_ssrf", lambda url: "private IP blocked")
+        import openjarvis.tools._web_extract as _we
+
+        monkeypatch.setattr(_we, "check_ssrf", lambda url: "private IP blocked")
         import httpx
 
         monkeypatch.setattr(
@@ -1570,6 +1609,9 @@ class TestFirecrawlCredentialSafety:
             return httpx.Response(200, json={"success": True, "data": data})
 
         monkeypatch.setattr("openjarvis.tools.web_search.check_ssrf", lambda url: None)
+        monkeypatch.setattr(
+            "openjarvis.tools._web_extract.check_ssrf", lambda url: None
+        )
         query = "https://example.test/article" if mode == "scrape" else "test query"
         with httpx.Client(
             transport=httpx.MockTransport(respond), trust_env=False
@@ -1629,6 +1671,9 @@ class TestFirecrawlCredentialSafety:
         monkeypatch.setattr(tool, "_duckduckgo_search", lambda *a: "Search fallback")
         monkeypatch.setattr(tool, "_fetch_url", lambda *a: "Local fallback")
         monkeypatch.setattr("openjarvis.tools.web_search.check_ssrf", lambda url: None)
+        monkeypatch.setattr(
+            "openjarvis.tools._web_extract.check_ssrf", lambda url: None
+        )
         query = "https://example.test/article" if mode == "scrape" else "test query"
 
         with caplog.at_level("WARNING"):
@@ -1825,6 +1870,9 @@ class TestYouComContentsExtraction:
         import openjarvis.tools.web_search as _ws
 
         monkeypatch.setattr(_ws, "check_ssrf", lambda url: None)
+        import openjarvis.tools._web_extract as _we
+
+        monkeypatch.setattr(_we, "check_ssrf", lambda url: None)
 
     def test_contents_used_for_url_queries_when_keyed(self, monkeypatch):
         """The URL branch upgrades from the regex HTML strip to extracted
@@ -1854,11 +1902,13 @@ class TestYouComContentsExtraction:
         monkeypatch.delenv("YOUDOTCOM_API_KEY", raising=False)
         import httpx
 
-        resp = MagicMock()
-        resp.text = "<html><body>Local text</body></html>"
-        resp.headers = {"content-type": "text/html"}
-        resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="<html><body>Local text</body></html>",
+                headers={"content-type": "text/html"}
+            )
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
         monkeypatch.setattr(
             httpx, "post", MagicMock(side_effect=AssertionError("must not be called"))
         )
@@ -1876,11 +1926,13 @@ class TestYouComContentsExtraction:
         monkeypatch.setattr(
             httpx, "post", MagicMock(side_effect=httpx.ConnectError("down"))
         )
-        resp = MagicMock()
-        resp.text = "<html><body>Local text</body></html>"
-        resp.headers = {"content-type": "text/html"}
-        resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="<html><body>Local text</body></html>",
+                headers={"content-type": "text/html"}
+            )
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         result = WebSearchTool(engine="youcom").execute(query="https://example.com/a")
 
@@ -1894,6 +1946,9 @@ class TestYouComContentsExtraction:
         import openjarvis.tools.web_search as _ws
 
         monkeypatch.setattr(_ws, "check_ssrf", lambda url: "private IP blocked")
+        import openjarvis.tools._web_extract as _we
+
+        monkeypatch.setattr(_we, "check_ssrf", lambda url: "private IP blocked")
         import httpx
 
         monkeypatch.setattr(

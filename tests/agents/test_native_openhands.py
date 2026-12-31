@@ -550,11 +550,15 @@ class TestUrlExpansion:
     def test_url_detected_returns_true(self, monkeypatch):
         import httpx
 
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body>Page content</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="<html><body>Page content</body></html>",
+                headers={"content-type": "text/html"},
+                request=request,
+            )
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         agent = NativeOpenHandsAgent(MagicMock(), "test-model")
         text, expanded = agent._expand_urls("Summarize: https://example.com/article")
@@ -565,11 +569,10 @@ class TestUrlExpansion:
     def test_url_expansion_failure_returns_false(self, monkeypatch):
         import httpx
 
-        monkeypatch.setattr(
-            httpx.Client,
-            "get",
-            MagicMock(side_effect=Exception("Connection error")),
-        )
+        def handler(transport, request):
+            raise Exception("Connection error")
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
         agent = NativeOpenHandsAgent(MagicMock(), "test-model")
         text, expanded = agent._expand_urls("Read https://example.com/broken")
         assert expanded is False
@@ -623,11 +626,15 @@ class TestUrlExpansion:
         """When URL is expanded, agent bypasses tool loop."""
         import httpx
 
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body>Article text here</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        def handler(transport, request):
+            return httpx.Response(
+                200,
+                text="<html><body>Article text here</body></html>",
+                headers={"content-type": "text/html"},
+                request=request,
+            )
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
 
         engine = MagicMock()
         engine.engine_id = "mock"

@@ -10,6 +10,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Structured web reading: the `web_fetch` tool.** Search snippets are
+signposts, not sources — agents now have a dedicated tool to read the page
+behind a result. Extraction prefers schema.org JSON-LD (`Recipe`, `HowTo`,
+`ItemList`, `Article`, `FAQPage`) rendered as clean field data — ingredients
+and steps instead of navigation noise — with a readability fallback that
+drops ads, cookie banners and boilerplate; the same machinery upgrades the
+`web_search` URL-fetch mode. Security posture: the download is streamed
+with a hard byte cap, every redirect hop is SSRF-checked, output is always
+wrapped in untrusted-content markers (page text is a prompt-injection
+surface), the tool is inventoried as `network:fetch` and added to the
+taint sink policy alongside `web_search` and `http_request`.
+
+**Spoken measurements in full.** `speakable_text` now expands English
+measurement abbreviations when they follow a quantity — "2 tbsp" is read
+"2 tablespoons", "350°F" "350 degrees Fahrenheit", ounces, grams,
+milliliters and distances likewise. Matching is lowercase-only and
+number-adjacent, so "5G" and plain prose survive untouched.
+
 **Human-sounding speech rhythm: spoken lists and dead-air fillers.** Markdown
 lists no longer reach the synthesizer as markup — runs of list lines are
 rewritten as one punctuated enumeration ("alpha, beta, gamma."), so commas

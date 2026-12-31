@@ -188,6 +188,7 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 | **Code** | `code_interpreter_docker` | Execute Python code in a disposable Docker container |
 | **Code** | `repl` | Persistent Python REPL with state across calls |
 | **Search** | `web_search` | Web search returning result summaries |
+| **Search** | `web_fetch` | Read a web page's main content (structured extraction) |
 | **Weather** | `get_weather` | Dynamic current conditions and forecast via OpenWeatherMap |
 | **Finance** | `fx_macro_data` | Official macro releases, release calendars and FX rates via FXMacroData |
 | **File I/O** | `file_read` | Read file contents with safety validations |
@@ -381,13 +382,28 @@ print(result.metadata)  # {"path": "/home/user/projects/README.md", "size_bytes"
 
 **Registry key:** `web_search` | **Category:** `search`
 
-Searches the web and returns a result summary. Useful for queries that need current information.
+Searches the web and returns a result summary. Useful for queries that need current information. When the query is or contains a URL, the page is fetched and extracted directly instead of searching.
 
 **Parameters:**
 
 | Parameter | Type   | Required | Description                              |
 |-----------|--------|----------|------------------------------------------|
 | `query`   | string | Yes      | Search query string                      |
+
+### WebFetch
+
+**Registry key:** `web_fetch` | **Category:** `search`
+
+Reads the text content of a web page. Use after `web_search` to read the full page behind the most relevant result — recipes, lists, specifications, articles — since search snippets are only signposts.
+
+Extraction is structured: schema.org JSON-LD (`Recipe`, `HowTo`, `ItemList`, `Article`, `FAQPage`) is rendered as clean field data when present; otherwise a readability pass drops navigation, ads, cookie banners and other boilerplate. The download is streamed with a hard byte cap, every redirect hop is SSRF-checked, and the returned text is always wrapped in untrusted-content markers because page text is a prompt-injection surface.
+
+**Parameters:**
+
+| Parameter   | Type    | Required | Description                                    |
+|-------------|---------|----------|------------------------------------------------|
+| `url`       | string  | Yes      | Full URL of the page to read (http/https only) |
+| `max_chars` | integer | No       | Cap on extracted text (default 6000, max 12000) |
 
 ### Weather
 
