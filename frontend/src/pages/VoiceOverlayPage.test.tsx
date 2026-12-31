@@ -25,6 +25,8 @@ describe('voice overlay', () => {
       const markup = renderToStaticMarkup(<VoiceOverlay status={{ ...snapshot, state }} />);
       expect(markup).toContain(`voice-card tier-compact voice-${state}`);
       expect(markup).toContain(`visual-${visual}"`);
+      expect(markup).toContain(`echo-logo echo-${state}`);
+      expect(markup).toContain('voice-logo');
     }
   });
 

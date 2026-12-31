@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { isTauri } from '../lib/api';
 import { useOverlayWindow } from './overlay-window';
+import logoComposite from '../assets/echo-logo/composite.png';
 import './voice-overlay.css';
 import './overlay-panel.css';
 
@@ -12,6 +13,7 @@ export function OverlayPanel({ title, className, children }: { title: string; cl
       <header className="voice-header">
         <div className="voice-drag" role="group" aria-label="Move overlay" title="Drag anywhere to move">
           <span className="voice-drag-grip" aria-hidden="true">⠿</span>
+          <img className="voice-logo" src={logoComposite} alt="" aria-hidden="true" draggable={false} />
           <span className="voice-brand">{title}</span>
         </div>
         <div className="voice-controls">

@@ -30,8 +30,8 @@ const VOICE: Overlay = Overlay {
     label: "voice",
     title: "Hydro",
     query: "voice_overlay=1",
-    size: (280.0, 200.0),
-    min_size: (260.0, 180.0),
+    size: (408.0, 288.0),
+    min_size: (384.0, 264.0),
 };
 
 const DEBUG: Overlay = Overlay {
@@ -174,6 +174,35 @@ fn parse_args(args: &[String]) -> Option<(u16, Vec<&'static Overlay>)> {
     Some((port, extra))
 }
 
+/// Tell Hydro the overlay is gone so the voice assistant shuts down too.
+/// Best effort: errors are ignored, Hydro owns its lifecycle otherwise.
+fn notify_hydro_exit(port: u16) {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    let token = std::env::var_os("HOME")
+        .map(|home| {
+            std::path::PathBuf::from(home).join(format!(".openjarvis/hydro-ui-token-{port}"))
+        })
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|token| token.trim().to_string());
+    let Some(token) = token.filter(|token| token.len() == 43) else {
+        return;
+    };
+    let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+        return;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    let request = format!(
+        "POST /voice/exit HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://tauri.localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_ok() {
+        let mut sink = Vec::new();
+        let _ = stream.read_to_end(&mut sink);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (port, extra) = parse_args(&args).unwrap_or_else(|| {
@@ -181,7 +210,7 @@ fn main() {
         std::process::exit(2);
     });
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(HydroPort(port))
         .setup(move |app| {
             open_overlay(app.handle(), &VOICE)?;
@@ -197,6 +226,12 @@ fn main() {
             resize_task_popup,
             coder_task_token
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Hydro Overlay");
+        .build(tauri::generate_context!())
+        .expect("error while building Hydro Overlay");
+    // The process exits once its last window is closed: take Hydro down with it.
+    app.run(move |_, event| {
+        if let tauri::RunEvent::Exit = event {
+            notify_hydro_exit(port);
+        }
+    });
 }

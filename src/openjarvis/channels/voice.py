@@ -41,6 +41,35 @@ logger = logging.getLogger(__name__)
 _INPUT_LEVEL_FULL_SCALE = 4000.0
 _TRANSCRIPT_MAX_ENTRIES = 200
 _OUTPUT_LEVEL_FULL_SCALE = 0.25
+# Speech band edges (Hz): pitch/intonation, formants, sibilance/brilliance.
+_BAND_EDGES_HZ = (300.0, 1400.0)
+
+
+def _tone_metrics(samples: Any, sample_rate: int) -> tuple[tuple[float, float, float], float]:
+    """Band energy ratios (low/mid/high, summing to ~1) and spectral centroid.
+
+    The ratios are scale-free — they describe the tone, not the loudness —
+    so the UI multiplies them by the level itself. ``samples`` is a float
+    array normalized to [-1, 1].
+    """
+    import numpy as np
+
+    empty = (0.0, 0.0, 0.0), 0.0
+    data = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if data.size < 64:
+        return empty
+    magnitude = np.abs(np.fft.rfft(data * np.hanning(data.size))) ** 2
+    magnitude[0] = 0.0  # drop DC
+    total = float(magnitude.sum())
+    if total <= 1e-9:
+        return empty
+    freqs = np.fft.rfftfreq(data.size, 1.0 / sample_rate)
+    low_edge, high_edge = _BAND_EDGES_HZ
+    low = float(magnitude[(freqs >= 60.0) & (freqs < low_edge)].sum() / total)
+    mid = float(magnitude[(freqs >= low_edge) & (freqs < high_edge)].sum() / total)
+    high = float(magnitude[freqs >= high_edge].sum() / total)
+    centroid = float((magnitude * freqs).sum() / total / (sample_rate / 2))
+    return (low, mid, high), round(min(1.0, centroid), 4)
 # Replies are spoken sentence by sentence so playback starts after the first
 # chunk instead of after the whole reply. Mirrors cli/_voice_chat.py.
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
@@ -595,6 +624,10 @@ class VoiceChannel(BaseChannel):
         self._state = VoiceState.IDLE
         self._input_level = 0.0
         self._output_level = 0.0
+        self._input_bands: list[float] = [0.0, 0.0, 0.0]
+        self._output_bands: list[float] = [0.0, 0.0, 0.0]
+        self._input_tone = 0.0
+        self._output_tone = 0.0
         self._last_user_text = ""
         self._last_assistant_text = ""
         from openjarvis.channels.voice_tasks import VoiceTaskBoard
@@ -784,6 +817,10 @@ class VoiceChannel(BaseChannel):
         self._status = ChannelStatus.DISCONNECTED
         self._input_level = 0.0
         self._output_level = 0.0
+        self._input_bands = [0.0, 0.0, 0.0]
+        self._output_bands = [0.0, 0.0, 0.0]
+        self._input_tone = 0.0
+        self._output_tone = 0.0
         self._connected_at = 0.0
 
     def ui_snapshot(self) -> dict:
@@ -794,6 +831,10 @@ class VoiceChannel(BaseChannel):
             "input_level": round(self._input_level, 4),
             "output_level": round(self._output_level, 4)
             if self._state == VoiceState.SPEAKING else 0.0,
+            "input_bands": list(self._input_bands),
+            "output_bands": list(self._output_bands),
+            "input_tone": self._input_tone,
+            "output_tone": self._output_tone,
             "session_active": self._session_active,
             "assistant_name": self._voice_cfg.assistant_name,
             "last_user_text": self._last_user_text,
@@ -836,10 +877,16 @@ class VoiceChannel(BaseChannel):
             })
 
     def _meter_input(self, pcm: bytes) -> float:
+        import numpy as np
+
         from openjarvis.speech.capture import pcm_rms
 
         rms = pcm_rms(pcm)
         self._input_level = min(1.0, rms / _INPUT_LEVEL_FULL_SCALE)
+        samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        bands, self._input_tone = _tone_metrics(samples, 16000)
+        floor = min(1.0, self._input_level / 0.03)  # fade bands out near silence
+        self._input_bands = [round(band * floor, 4) for band in bands]
         return rms
 
     # -- send / receive --------------------------------------------------------
@@ -1475,6 +1522,10 @@ class VoiceChannel(BaseChannel):
                 callback()
             except Exception:
                 logger.exception("Voice exit callback failed")
+
+    def request_exit(self) -> None:
+        """Public shutdown request (the overlay UI server exposes it)."""
+        self._request_exit()
 
     # -- barge-in (interrupting playback with the wake word) ----------------------
 
@@ -2246,6 +2297,9 @@ class VoiceChannel(BaseChannel):
             self._output_level = min(
                 1.0, float(np.sqrt(np.mean(chunk * chunk))) / _OUTPUT_LEVEL_FULL_SCALE
             )
+            bands, self._output_tone = _tone_metrics(chunk, sample_rate)
+            floor = min(1.0, self._output_level / 0.03)
+            self._output_bands = [round(band * floor, 4) for band in bands]
             self._speech_out.write(
                 chunk,
                 sample_rate,

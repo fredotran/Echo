@@ -7,6 +7,12 @@ export interface VoiceSnapshot {
   channel_status: string;
   input_level: number;
   output_level: number;
+  /** Low/mid/high spectral energy ratios (0..1), describing the voice tone. */
+  input_bands?: number[];
+  output_bands?: number[];
+  /** Spectral centroid normalized 0..1 — brighter voices score higher. */
+  input_tone?: number;
+  output_tone?: number;
   session_active: boolean;
   assistant_name: string;
   last_user_text: string;

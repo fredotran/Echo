@@ -61,7 +61,7 @@ class VoiceStatusServer:
                 self._respond(204, None)
 
             def do_POST(self) -> None:
-                if self.path != "/voice/coder-tasks":
+                if self.path not in ("/voice/coder-tasks", "/voice/exit"):
                     self._respond(404, {"error": "not found"})
                     return
                 origin = self.headers.get("Origin", "")
@@ -70,6 +70,15 @@ class VoiceStatusServer:
                     authorization.encode(), f"Bearer {token}".encode()
                 ):
                     self._respond(403, {"error": "forbidden"})
+                    return
+                if self.path == "/voice/exit":
+                    try:
+                        channel.request_exit()
+                    except Exception:
+                        logger.exception("Could not request voice exit")
+                        self._respond(500, {"error": "Could not request exit"})
+                        return
+                    self._respond(200, {"exiting": True})
                     return
                 try:
                     length = int(self.headers.get("Content-Length", "0"))

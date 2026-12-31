@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { isTauri } from '../lib/api';
 import { VoiceStateClient, type VoiceSnapshot, type VoiceStatus } from '../lib/voice-state';
-import { CrackedPlanet } from './CrackedPlanet';
+import { AnimatedEchoLogo } from '../components/AnimatedEchoLogo';
+import logoComposite from '../assets/echo-logo/composite.png';
 import { useOverlayTier, type OverlayTier } from './overlay-tier';
 import { useOverlayWindow } from './overlay-window';
 import { useTaskPopupTrigger } from './task-popups';
@@ -9,76 +10,20 @@ import './voice-overlay.css';
 
 type DisplayStatus = VoiceStatus | { state: 'unavailable' };
 
-function Waveform({ level, state, visible }: { level: number; state: string; visible: boolean }) {
-  const bars = useRef<SVGGElement>(null);
-  const target = useRef(level);
-  target.current = Math.max(0, Math.min(1, level));
-
-  useEffect(() => {
-    if (!visible) return;
-    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    let frame = 0;
-    let smoothed = 0;
-    const draw = (time: number) => {
-      const desired = target.current;
-      smoothed += (desired - smoothed) * (desired > smoothed ? 0.35 : 0.08);
-      bars.current?.querySelectorAll('rect').forEach((bar, i) => {
-        const shape = 0.3 + 0.7 * Math.sin((i + 1) * 2.37 + time / 650) ** 2;
-        const height = 5 + (motion.matches ? desired : smoothed) * 95 * shape;
-        bar.setAttribute('y', String(60 - height / 2));
-        bar.setAttribute('height', String(height));
-      });
-      if (!motion.matches) frame = requestAnimationFrame(draw);
-    };
-    frame = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(frame);
-  }, [state, visible]);
-
-  useEffect(() => {
-    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    bars.current?.querySelectorAll('rect').forEach((bar) => {
-      const height = 5 + target.current * 50;
-      bar.setAttribute('y', String(60 - height / 2));
-      bar.setAttribute('height', String(height));
-    });
-  }, [level]);
-
-  return (
-    <svg viewBox="0 0 220 120" className="voice-wave" aria-hidden="true">
-      <g ref={bars}>
-        {Array.from({ length: 19 }, (_, i) => (
-          <rect key={i} x={i * 11 + 7} y="57.5" width="4" height="5" rx="2" />
-        ))}
-      </g>
-    </svg>
-  );
-}
-
 function VoiceVisual({ status }: { status: DisplayStatus }) {
   const state = status.state;
-  const level = state === 'listening' ? status.input_level : state === 'speaking' ? status.output_level : 0;
+  const listening = state === 'listening';
+  const speaking = state === 'speaking';
+  const level = listening && 'input_level' in status ? status.input_level
+    : speaking && 'output_level' in status ? status.output_level : 0;
+  const bands = listening && 'input_bands' in status ? status.input_bands
+    : speaking && 'output_bands' in status ? status.output_bands : undefined;
+  const tone = listening && 'input_tone' in status ? status.input_tone
+    : speaking && 'output_tone' in status ? status.output_tone : 0;
   return (
-    <div className={`voice-visual visual-${state === 'speaking' ? 'response' : state}`} aria-hidden="true">
+    <div className={`voice-visual visual-${speaking ? 'response' : state}`} aria-hidden="true">
       <div className="voice-aura" />
-      <div className="voice-radar" />
-      <div className="voice-orbit orbit-one" />
-      <div className="voice-orbit orbit-two" />
-      <svg className="voice-constellation" viewBox="0 0 200 200">
-        <path d="M25 105 60 40 112 57 165 32 180 100 140 151 75 153 25 105 112 57 140 151 60 40 165 32" />
-        {[['25', '105'], ['60', '40'], ['112', '57'], ['165', '32'], ['180', '100'], ['140', '151'], ['75', '153']].map(([x, y]) => (
-          <circle key={`${x}-${y}`} cx={x} cy={y} r="3" />
-        ))}
-      </svg>
-      <div className="voice-core" />
-      <div className="voice-thinker"><span /><span /><span /></div>
-      <svg className="voice-eclipse" viewBox="0 0 100 100">
-        <circle className="eclipse-corona" cx="50" cy="50" r="35" />
-        <circle className="eclipse-moon" cx="50" cy="50" r="33" />
-        <path className="eclipse-rim" d="M27 26A33 33 0 0 1 82 42" />
-        <path className="eclipse-mic" d="M50 34a6 6 0 0 1 6 6v9a6 6 0 0 1-12 0v-9a6 6 0 0 1 6-6zM38 48a12 12 0 0 0 24 0M50 60v7M43 67h14M35 33l30 35" />
-      </svg>
-      <CrackedPlanet className="voice-cracked" />
-      <Waveform level={level} state={state} visible={state === 'listening' || state === 'speaking'} />
+      <AnimatedEchoLogo state={state} level={level} bands={bands} tone={tone} />
     </div>
   );
 }
@@ -181,6 +126,7 @@ export function VoiceOverlay({ status, tier: requestedTier }: { status: DisplayS
       <header className="voice-header">
         <div className="voice-drag" role="group" aria-label="Move overlay" title="Drag anywhere to move">
           <span className="voice-drag-grip" aria-hidden="true">⠿</span>
+          <img className="voice-logo" src={logoComposite} alt="" aria-hidden="true" draggable={false} />
           <span className="voice-brand" tabIndex={0} title={snapshot?.assistant_name || 'HYDRO'}>{snapshot?.assistant_name || 'HYDRO'}</span>
         </div>
         <div className="voice-controls">

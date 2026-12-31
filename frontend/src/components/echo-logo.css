@@ -1,0 +1,246 @@
+/* Animated Echo emblem — layered PNG logo driven by data state.
+   All motion runs on transform/opacity (compositor-friendly). */
+
+.echo-logo {
+  position: relative; width: 96%; aspect-ratio: 1;
+  clip-path: circle(44% at 50% 50%);
+  --level: 0;
+  --bl: 0;
+  --bm: 0;
+  --bh: 0;
+  --tone: 0;
+}
+/* Swell applies only in voice-active states — paused in other states it would
+   freeze the emblem at a mid-cycle scale and break alignment. */
+.echo-listening.echo-logo { animation: echo-logo-swell 3.4s ease-in-out infinite; }
+.echo-speaking.echo-logo { animation: echo-logo-swell 2.6s ease-in-out infinite; }
+.echo-layer, .echo-wing { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.echo-wing { will-change: transform, opacity; }
+.echo-eye-pulser { position: absolute; inset: 0; }
+.echo-hotspot {
+  position: absolute; left: 50%; top: 50%; width: 26%; height: 26%;
+  transform: translate(-50%, -50%); border-radius: 50%;
+  background: radial-gradient(circle at 50% 42%, #fff, #ffccb3 30%, #ff7e33 58%, transparent 74%);
+  opacity: 0; filter: blur(1px);
+}
+.echo-scan { opacity: 0; }
+.scan-b { transform: rotate(180deg); }
+.echo-shadow { opacity: .45; }
+.echo-sheen { opacity: .4; }
+.echo-rays { opacity: 0; }
+.echo-flare { opacity: 0; }
+.echo-eye { transform-origin: 50% 50%; }
+
+/* Per-cluster geometry: --dx/--dy radial push, --o angular order,
+   --ox/--oy fold pivot, --fx/--fy fold translation, --dir alternating sign. */
+.echo-logo .w0 { --dx: -1.81%; --dy: -2.40%; --dir:  1; --phase: .15s; --deploy-delay: .04s; --ox: 22.9%; --oy: 14.0%; --fx: 4.2%; --fy: 5.6%; --o: 1; }
+.echo-logo .w1 { --dx:  2.98%; --dy:  0.31%; --dir: -1; --phase: .60s; --deploy-delay: .16s; --ox: 101.7%; --oy: 55.5%; --fx: -13.9%; --fy: -1.5%; --o: 4; }
+.echo-logo .w2 { --dx: -0.26%; --dy:  2.99%; --dir:  1; --phase: .90s; --deploy-delay: .24s; --ox: 45.5%; --oy: 101.8%; --fx: 1.1%; --fy: -12.9%; --o: 6; }
+.echo-logo .w3 { --dx:  2.01%; --dy:  2.23%; --dir: -1; --phase: .75s; --deploy-delay: .20s; --ox: 86.8%; --oy: 90.9%; --fx: -12.0%; --fy: -13.4%; --o: 5; }
+.echo-logo .w4 { --dx: -2.93%; --dy: -0.62%; --dir:  1; --phase: 0s; --deploy-delay: 0s; --ox: 6.0%; --oy: 40.6%; --fx: 6.8%; --fy: 1.5%; --o: 0; }
+.echo-logo .w5 { --dx:  0.37%; --dy: -2.98%; --dir: -1; --phase: .30s; --deploy-delay: .08s; --ox: 55.5%; --oy: 5.3%; --fx: -0.9%; --fy: 7.0%; --o: 2; }
+.echo-logo .w6 { --dx: -2.46%; --dy:  1.72%; --dir:  1; --phase: 1.05s; --deploy-delay: .28s; --ox: 13.1%; --oy: 75.8%; --fx: 5.7%; --fy: -4.0%; --o: 7; }
+.echo-logo .w7 { --dx:  2.40%; --dy: -1.81%; --dir: -1; --phase: .45s; --deploy-delay: .12s; --ox: 86.0%; --oy: 22.9%; --fx: -5.6%; --fy: 4.2%; --o: 3; }
+
+/* ---------- idle ---------- */
+.echo-idle .echo-eye { animation: echo-eye-breathe 4.6s ease-in-out infinite; }
+.echo-idle .echo-glow { opacity: .32; animation: echo-glow-pulse 4.6s ease-in-out infinite; }
+.echo-idle .echo-scan { opacity: .12; animation: spin 13s linear infinite; }
+.echo-idle .scan-b { animation: spin-rev 19s linear infinite; opacity: .06; }
+.echo-idle .echo-wing { animation: echo-wing-sway 6.5s ease-in-out infinite; animation-delay: var(--phase); }
+
+/* ---------- listening ---------- */
+.echo-listening .echo-wing > .echo-layer {
+  animation: echo-wing-fly-in .9s cubic-bezier(.22,.9,.3,1.15) backwards;
+  animation-delay: var(--deploy-delay);
+}
+.echo-listening .echo-wing { animation: echo-wing-listen .7s ease-in-out infinite alternate; }
+.echo-listening .echo-eye { animation: echo-eye-breathe 1.6s ease-in-out infinite; }
+.echo-listening .echo-scan { opacity: calc(.12 + var(--bh) * .55); animation: spin 2.8s linear infinite; }
+.echo-listening .scan-b { animation: spin-rev 4.4s linear infinite; }
+.echo-listening .echo-eye-pulser { animation: echo-iris-spin 5s linear infinite; }
+.echo-listening .echo-glow { opacity: calc(.3 + var(--level) * .55); transform: scale(calc(1 + var(--tone) * .22)); }
+.echo-listening .echo-hotspot {
+  background: radial-gradient(circle at 50% 42%, #fff, #9fd9ff 30%, #2ea8ff 58%, transparent 74%);
+  opacity: calc(var(--level) * .35 + var(--bh) * .3);
+}
+
+/* ---------- processing : armor sequence ----------
+   Panels push away from the eye together, then return one by one
+   in angular order (8 dedicated keyframes), then hold and repeat. */
+.echo-processing .echo-wing { animation: echo-armor-w0 6.4s cubic-bezier(.4,0,.3,1) infinite; }
+.echo-processing .w0 { animation-name: echo-armor-w1; }
+.echo-processing .w1 { animation-name: echo-armor-w4; }
+.echo-processing .w2 { animation-name: echo-armor-w6; }
+.echo-processing .w3 { animation-name: echo-armor-w5; }
+.echo-processing .w4 { animation-name: echo-armor-w0; }
+.echo-processing .w5 { animation-name: echo-armor-w2; }
+.echo-processing .w6 { animation-name: echo-armor-w7; }
+.echo-processing .w7 { animation-name: echo-armor-w3; }
+.echo-processing .echo-hull { animation: spin-rev 14s linear infinite; }
+.echo-processing .echo-eye-pulser { animation: echo-iris-spin 1.8s linear infinite; }
+.echo-processing .echo-eye { animation: echo-eye-contract 1.2s steps(2) infinite; }
+.echo-processing .echo-glow { opacity: .45; animation: echo-glow-charge 6.4s ease-in-out infinite; }
+.echo-processing .echo-scan { opacity: .2; animation: spin 3.4s linear infinite; }
+.echo-processing .scan-b { animation: spin-rev 5.2s linear infinite; }
+.echo-processing .echo-rays { animation: echo-rays-armor 6.4s ease-in-out infinite; }
+
+/* ---------- speaking ---------- */
+.echo-speaking .echo-wing { animation: echo-wing-wave 1.15s ease-in-out infinite; animation-delay: calc(var(--o) * .09s); }
+.echo-speaking .echo-eye { animation: echo-eye-breathe 1.3s ease-in-out infinite; }
+.echo-speaking .echo-glow { opacity: calc(.35 + var(--level) * .55); transform: scale(calc(1 + var(--tone) * .22)); }
+.echo-speaking .echo-rays { opacity: calc(var(--level) * var(--level) * .8); transition: opacity .3s ease; }
+.echo-speaking .echo-flare { opacity: calc(var(--level) * .7); transition: opacity .3s ease; }
+.echo-speaking .echo-hotspot {
+  background: radial-gradient(circle at 50% 42%, #fff, #bfe4ff 30%, #57b8ff 58%, transparent 74%);
+  opacity: calc(.2 + var(--level) * .4 + var(--bh) * .3);
+}
+.echo-speaking .echo-scan { opacity: calc(.06 + var(--bh) * .4); animation: spin 6s linear infinite; }
+
+/* ---------- muted : whole logo, eye closed to a slit ---------- */
+.echo-muted { filter: saturate(.45) brightness(.85); }
+.echo-muted .echo-wing { transform: translate(calc(var(--dx) * -0.35), calc(var(--dy) * -0.35)); transition: transform .8s ease; }
+.echo-muted .echo-eye { transform: scaleY(.15); opacity: .55; transition: transform .6s ease, opacity .6s ease; }
+.echo-muted .echo-glow { opacity: .1; }
+.echo-muted .echo-sheen { opacity: .2; }
+
+/* ---------- error : eye goes red, glitch ---------- */
+.echo-error .echo-eye { filter: hue-rotate(150deg) saturate(1.3); animation: echo-eye-glitch 1.1s steps(1) infinite; }
+.echo-error .echo-glow { filter: hue-rotate(155deg) saturate(1.4); opacity: .5; animation: echo-glow-pulse .9s ease-in-out infinite; }
+.echo-error .echo-hotspot { opacity: .5; animation: echo-eye-glitch .7s steps(1) infinite; }
+.echo-error .echo-wing { animation: echo-wing-twitch 2.8s steps(1) infinite; animation-delay: var(--phase); }
+.echo-logo.echo-error { animation: echo-jitter .5s steps(1) infinite; }
+
+/* ---------- off / unavailable : cocoon, panels folded inward ---------- */
+.echo-off, .echo-unavailable { filter: saturate(.25) brightness(.6); }
+.echo-off .echo-wing, .echo-unavailable .echo-wing {
+  transform-origin: var(--ox) var(--oy);
+  transform: translate(calc(var(--fx) * 1%), calc(var(--fy) * 1%)) rotate(180deg) scale(.85);
+  transition: transform 1.1s cubic-bezier(.45,0,.25,1);
+  transition-delay: var(--deploy-delay);
+}
+.echo-off .echo-eye, .echo-unavailable .echo-eye { transform: scaleY(.12); opacity: .3; transition: transform .9s ease .6s, opacity .9s ease .6s; }
+.echo-off .echo-glow, .echo-unavailable .echo-glow { opacity: 0; transition: opacity 1s; }
+.echo-off .echo-sheen, .echo-unavailable .echo-sheen { opacity: .15; }
+.echo-unavailable .echo-wing { opacity: .55; }
+
+/* ---------- transitions between states ----------
+   When a state class changes, the outgoing keyframe animation stops and the
+   transition carries the element smoothly to its new static/animated pose. */
+.echo-logo { transition: opacity .6s ease, filter .6s ease, transform .55s cubic-bezier(.4, 0, .3, 1); }
+/* State handoff: the component freezes the outgoing pose inline and suppresses
+   the looping animations while the transition glides everything back to its
+   neutral pose — the incoming choreography then starts perfectly aligned. */
+.echo-handoff.echo-logo,
+.echo-handoff .echo-wing,
+.echo-handoff .echo-hull,
+.echo-handoff .echo-eye-pulser { animation: none !important; }
+.echo-wing, .echo-wing > .echo-layer {
+  transition: transform .55s cubic-bezier(.4, 0, .3, 1), opacity .55s ease;
+}
+.echo-eye, .echo-eye-pulser, .echo-glow, .echo-scan, .echo-rays, .echo-flare, .echo-hotspot, .echo-ring, .echo-hull, .echo-sheen {
+  transition: opacity .5s ease, transform .5s cubic-bezier(.4, 0, .3, 1), filter .5s ease;
+}
+
+/* ---------- keyframes ---------- */
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes spin-rev { to { transform: rotate(-360deg); } }
+@keyframes echo-iris-spin { to { transform: rotate(360deg) scale(1); } }
+@keyframes echo-logo-swell { 50% { transform: scale(calc(1 + var(--level) * .03)); } }
+@keyframes echo-eye-breathe { 50% { transform: scale(1.06); } }
+@keyframes echo-eye-contract { 50% { transform: scale(.88); } }
+@keyframes echo-glow-pulse { 50% { opacity: .5; } }
+@keyframes echo-wing-sway { 50% { transform: rotate(calc(var(--dir) * 2.4deg)); } }
+@keyframes echo-wing-fly-in {
+  from { transform: translate(calc(var(--dx) * 9), calc(var(--dy) * 9)) rotate(calc(var(--dir) * 30deg)) scale(.6); opacity: 0; }
+}
+/* Intonation mapping: low band (pitch) pushes wings radially, mid band
+   (formants) drives the rotation, high band (brilliance) feeds the scans. */
+@keyframes echo-wing-listen {
+  to { transform: translate(calc(var(--dx) * (0.4 + var(--bl) * 1.1)), calc(var(--dy) * (0.4 + var(--bl) * 1.1))) rotate(calc(var(--dir) * (0.6 + var(--bm) * 2.6) * 1deg)); }
+}
+@keyframes echo-wing-wave {
+  35% { transform: translate(calc(var(--dx) * (0.7 + var(--bl) * .45)), calc(var(--dy) * (0.7 + var(--bl) * .45))) rotate(calc(var(--dir) * (0.6 + var(--bm) * 1.4) * 1deg)); }
+}
+@keyframes echo-wing-twitch { 0%, 88% { transform: none; } 92% { transform: rotate(calc(var(--dir) * 3deg)) translate(calc(var(--dx) * .6), calc(var(--dy) * .6)); } }
+@keyframes echo-eye-glitch {
+  0%, 100% { transform: translate(0, 0); } 20% { transform: translate(-2%, 1%); }
+  40% { transform: translate(2%, -1%) scaleY(.85); } 60% { transform: translate(-1%, -2%); }
+  80% { transform: translate(1%, 2%) scaleX(.92); }
+}
+@keyframes echo-jitter { 0%, 100% { transform: translate(0,0); } 25% { transform: translate(.6%, -.4%); } 55% { transform: translate(-.5%, .5%); } }
+@keyframes echo-rays-armor { 0%, 26% { opacity: 0; } 34%, 74% { opacity: .62; } 84%, 100% { opacity: 0; } }
+@keyframes echo-glow-charge { 0%, 20% { opacity: .3; } 36%, 72% { opacity: .8; } 90%, 100% { opacity: .3; } }
+
+/* Armor: shared push-out, staggered return window at 22% + ~6.3% * order.
+   Micro-oscillation while held open keeps the panels alive. */
+@keyframes echo-armor-w0 {
+  0%, 14% { transform: translate(0,0) rotate(0); }
+  20% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  22% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  28% { transform: translate(0,0) rotate(0); }
+  30%, 100% { transform: translate(0,0) rotate(0); }
+}
+@keyframes echo-armor-w1 {
+  0%, 14% { transform: translate(0,0) rotate(0); }
+  20% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  26% { transform: translate(calc(var(--dx) * .57), calc(var(--dy) * .57)) rotate(.5deg); }
+  28.3% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  34.3% { transform: translate(0,0) rotate(0); }
+  36%, 100% { transform: translate(0,0) rotate(0); }
+}
+@keyframes echo-armor-w2 {
+  0%, 14% { transform: translate(0,0) rotate(0); }
+  20% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  32% { transform: translate(calc(var(--dx) * .57), calc(var(--dy) * .57)) rotate(-.5deg); }
+  34.6% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  40.6% { transform: translate(0,0) rotate(0); }
+  42%, 100% { transform: translate(0,0) rotate(0); }
+}
+@keyframes echo-armor-w3 {
+  0%, 14% { transform: translate(0,0) rotate(0); }
+  20% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  38% { transform: translate(calc(var(--dx) * .57), calc(var(--dy) * .57)) rotate(.5deg); }
+  40.9% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  46.9% { transform: translate(0,0) rotate(0); }
+  48%, 100% { transform: translate(0,0) rotate(0); }
+}
+@keyframes echo-armor-w4 {
+  0%, 14% { transform: translate(0,0) rotate(0); }
+  20% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  44% { transform: translate(calc(var(--dx) * .57), calc(var(--dy) * .57)) rotate(-.5deg); }
+  47.2% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  53.2% { transform: translate(0,0) rotate(0); }
+  55%, 100% { transform: translate(0,0) rotate(0); }
+}
+@keyframes echo-armor-w5 {
+  0%, 14% { transform: translate(0,0) rotate(0); }
+  20% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  50% { transform: translate(calc(var(--dx) * .57), calc(var(--dy) * .57)) rotate(.5deg); }
+  53.5% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  59.5% { transform: translate(0,0) rotate(0); }
+  61%, 100% { transform: translate(0,0) rotate(0); }
+}
+@keyframes echo-armor-w6 {
+  0%, 14% { transform: translate(0,0) rotate(0); }
+  20% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  56% { transform: translate(calc(var(--dx) * .57), calc(var(--dy) * .57)) rotate(-.5deg); }
+  59.8% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  65.8% { transform: translate(0,0) rotate(0); }
+  67%, 100% { transform: translate(0,0) rotate(0); }
+}
+@keyframes echo-armor-w7 {
+  0%, 14% { transform: translate(0,0) rotate(0); }
+  20% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  62% { transform: translate(calc(var(--dx) * .57), calc(var(--dy) * .57)) rotate(.5deg); }
+  66.1% { transform: translate(calc(var(--dx) * .55), calc(var(--dy) * .55)); }
+  72.1% { transform: translate(0,0) rotate(0); }
+  74%, 100% { transform: translate(0,0) rotate(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .echo-logo, .echo-wing, .echo-eye, .echo-glow, .echo-scan,
+  .echo-rays, .echo-flare, .echo-hotspot, .echo-eye-pulser, .echo-hull { animation: none !important; }
+  .echo-wing, .echo-wing > .echo-layer, .echo-eye, .echo-eye-pulser { transition: none; }
+  .echo-off .echo-wing, .echo-unavailable .echo-wing { transition: none; }
+}
