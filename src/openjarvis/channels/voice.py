@@ -716,6 +716,7 @@ class VoiceChannel(BaseChannel):
         self._eot: Optional[Any] = None
         self._eot_next_eval = 0.0
         self._eot_broken_turn = False
+        self._eot_complete_pending = False
         self._follow_up = False
         self._follow_up_barged = False
         self._turn_barged = False
@@ -1393,6 +1394,7 @@ class VoiceChannel(BaseChannel):
             # otherwise a leftover re-evaluation timestamp from the previous
             # pause would defer it arbitrarily.
             self._eot_next_eval = 0.0
+            self._eot_complete_pending = False
         else:
             self._silence_frames += 1
 
@@ -1426,9 +1428,13 @@ class VoiceChannel(BaseChannel):
         With the Smart Turn detector the first pause past
         ``eot_trigger_seconds`` is judged semantically on the trailing 8 s
         of audio: an "incomplete" verdict keeps listening (re-evaluated as
-        the pause grows) until ``eot_max_seconds`` caps the wait. When the
-        detector is disabled, unavailable, or inference breaks mid-turn,
-        the historical fixed ``silence_seconds`` budget applies instead.
+        the pause grows) until ``eot_max_seconds`` caps the wait. A single
+        "complete" verdict never suffices — speakers pause after clauses
+        that merely *sound* finished, and the model cannot read intent — so
+        the verdict must persist across one re-evaluation before the turn
+        commits. When the detector is disabled, unavailable, or inference
+        breaks mid-turn, the historical fixed ``silence_seconds`` budget
+        applies instead.
         """
         cfg = self._voice_cfg
         detector = self._get_eot()
@@ -1449,7 +1455,13 @@ class VoiceChannel(BaseChannel):
             "End-of-turn probability %.3f after %.2fs pause", prob, silence_elapsed
         )
         self._eot_next_eval = silence_elapsed + cfg.eot_reeval_seconds
-        return prob >= cfg.eot_threshold
+        if prob >= cfg.eot_threshold:
+            if self._eot_complete_pending:
+                return True  # second consecutive "complete" — commit
+            self._eot_complete_pending = True
+        else:
+            self._eot_complete_pending = False
+        return False
 
     def _begin_listening(self, *, follow_up: bool, barged: bool = False) -> None:
         self._last_user_text = ""
@@ -1463,6 +1475,7 @@ class VoiceChannel(BaseChannel):
         self._silence_frames = 0
         self._eot_next_eval = 0.0
         self._eot_broken_turn = False
+        self._eot_complete_pending = False
         self._follow_up = follow_up
         self._follow_up_barged = barged
         self._set_state(VoiceState.LISTENING)

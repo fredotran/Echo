@@ -1464,12 +1464,15 @@ class VoiceChannelConfig:
     # (~8.7 MB) into ~/.openjarvis/models/ on first use.
     eot_model_path: str = ""
     # Probability at or above which the pause is judged end-of-turn. Lower
-    # values answer sooner but cut hesitant speakers off more often.
-    eot_threshold: float = 0.5
-    # Pause length that triggers the first end-of-turn evaluation. Must be
-    # well below the old fixed silence budget — the point is to ask the model
-    # early instead of waiting blindly.
-    eot_trigger_seconds: float = 0.3
+    # values answer sooner but cut hesitant speakers off more often — and a
+    # single verdict never commits: it must persist across one
+    # re-evaluation, because speakers pause after clauses that merely sound
+    # finished and the model cannot read intent.
+    eot_threshold: float = 0.7
+    # Pause length that triggers the first end-of-turn evaluation. Too low
+    # (under ~0.5 s) evaluates inside normal articulation rhythm and even a
+    # correct "complete" verdict cuts speakers who were simply breathing.
+    eot_trigger_seconds: float = 0.6
     # Hard cap on pause length when the model keeps answering "incomplete":
     # nobody waits forever mid-turn.
     eot_max_seconds: float = 4.0

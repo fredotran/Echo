@@ -61,10 +61,10 @@ def _utterance_with_pause(capture, speech_frames=3, pause_frames=6):
         capture.feed(SILENCE)
 
 
-def test_complete_turn_commits_after_trigger_pause(monkeypatch):
-    """High probability ends the turn right after eot_trigger_seconds,
-    long before the fixed silence budget would."""
-    channel, capture, stt, detector = _make_eot_channel(monkeypatch, [0.9])
+def test_complete_turn_commits_after_confirmed_verdict(monkeypatch):
+    """A high probability ends the turn once the verdict persists across
+    one re-evaluation — still far below the fixed silence budget."""
+    channel, capture, stt, detector = _make_eot_channel(monkeypatch, [0.9, 0.9])
     handled = threading.Event()
 
     def handler(cm):
@@ -74,20 +74,52 @@ def test_complete_turn_commits_after_trigger_pause(monkeypatch):
     channel.connect()
     assert channel.status() == ChannelStatus.CONNECTED
 
-    # 5 silence frames x 80ms = 0.4s of pause — past the 0.3s trigger but
-    # far below the (deliberately huge) fixed budget.
-    _utterance_with_pause(capture, pause_frames=5)
+    # Eval 1 at ~0.32s of pause (pending), eval 2 at ~0.64s (confirms) —
+    # both far below the deliberately huge fixed budget.
+    _utterance_with_pause(capture, pause_frames=8)
 
     assert handled.wait(timeout=5), "complete turn never committed"
-    assert detector.calls == 1
+    assert detector.calls == 2
     assert stt.calls == 1
+    channel.disconnect()
+
+
+def test_single_complete_verdict_never_commits(monkeypatch):
+    """Speakers pause after clauses that merely sound finished: one flash
+    of 'complete' must not cut the turn — only persistence commits."""
+    channel, capture, stt, detector = _make_eot_channel(monkeypatch, [0.9])
+    handled = threading.Event()
+
+    def handler(cm):
+        handled.set()
+
+    channel.on_message(handler)
+    channel.connect()
+
+    # One evaluation, verdict complete — then speech resumes. Without the
+    # persistence rule the turn would have been cut at the first pause.
+    capture.feed(WAKE)
+    for _ in range(3):
+        capture.feed(SPEECH)
+    for _ in range(5):
+        capture.feed(SILENCE)
+    for _ in range(3):
+        capture.feed(SPEECH)
+
+    import time
+
+    time.sleep(1.0)
+    assert not handled.is_set(), "single unconfirmed verdict cut the turn"
+    assert stt.calls == 0
     channel.disconnect()
 
 
 def test_incomplete_pause_keeps_listening(monkeypatch):
     """Low probability means mid-sentence hesitation: the turn stays open
     and speech that resumes is part of the same utterance."""
-    channel, capture, stt, detector = _make_eot_channel(monkeypatch, [0.1, 0.95])
+    channel, capture, stt, detector = _make_eot_channel(
+        monkeypatch, [0.1, 0.95, 0.95]
+    )
     handled = threading.Event()
 
     def handler(cm):
@@ -103,14 +135,14 @@ def test_incomplete_pause_keeps_listening(monkeypatch):
     for _ in range(5):
         capture.feed(SILENCE)
     # Speech resumes — the hesitation — then a second pause the model
-    # judges final.
+    # judges final (twice, per the persistence rule).
     for _ in range(3):
         capture.feed(SPEECH)
-    for _ in range(5):
+    for _ in range(10):
         capture.feed(SILENCE)
 
     assert handled.wait(timeout=5), "turn never committed after final verdict"
-    assert detector.calls == 2
+    assert detector.calls == 3
     assert stt.calls == 1  # one single utterance, not two
     channel.disconnect()
 
@@ -183,7 +215,7 @@ def test_reeval_respects_reeval_interval(monkeypatch):
     """After an 'incomplete' verdict the next evaluation waits for
     eot_reeval_seconds of additional pause rather than every frame."""
     channel, capture, stt, detector = _make_eot_channel(
-        monkeypatch, [0.1, 0.9], eot_max_seconds=2.0
+        monkeypatch, [0.1, 0.9, 0.9], eot_max_seconds=2.0
     )
     handled = threading.Event()
 
@@ -194,11 +226,11 @@ def test_reeval_respects_reeval_interval(monkeypatch):
     channel.connect()
 
     # First eval at ~0.32s of pause (incomplete) → next eval due at ~0.62s.
-    # Frame 8 of the pause reaches 0.64s — eval 2 fires well inside the feed.
-    _utterance_with_pause(capture, pause_frames=10)
+    # Eval 2 fires at 0.64s (complete, pending) → eval 3 confirms at ~0.94s.
+    _utterance_with_pause(capture, pause_frames=12)
 
     assert handled.wait(timeout=5)
-    assert detector.calls == 2
+    assert detector.calls == 3
     channel.disconnect()
 
 
