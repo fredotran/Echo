@@ -19,7 +19,7 @@ The voice channel does not persist raw microphone audio.
 ```text
 microphone (16 kHz)
   → wake word "Hydro" (livekit-wakeword, local ONNX)
-  → utterance capture until silence (+ preroll, VAD)
+  → utterance capture with semantic end-of-turn detection (+ preroll, VAD)
   → configured local STT (for example Parakeet TDT with sherpa-onnx)
   → JarvisSystem / orchestrator agent / tools / memory
   → LLM reply streamed sentence by sentence
@@ -56,6 +56,10 @@ and tuning details live in the
   listening for the command, and `always_listening` means the wake word is
   only needed once per session: after the first detection, any sustained
   speech opens a turn.
+- **Let you finish your sentence** — semantic end-of-turn detection
+  (Smart Turn, a small local ONNX classifier) judges whether a pause really
+  ends your turn, so mid-sentence pauses are held open instead of cutting
+  you off; a fixed silence budget remains the fallback.
 - **Interrupt naturally** — barge-in trigger phrases (`barge_in_phrase`,
   e.g. `["ok stop", "wait a minute"]`) cut a reply short, a spoken
   acknowledgement opens the follow-up window, and `exit_phrase` ("hydro

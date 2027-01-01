@@ -23,6 +23,28 @@ already playing or just finished. `channel.voice.tool_fillers` customizes
 the phrase pool (string verbatim, TOML array for random picks, `[]` to
 silence fillers entirely).
 
+**Semantic end-of-turn detection (Smart Turn v3.2).** Fixed silence budgets
+cut speakers off mid-thought — or make them wait through dead air. When a
+pause reaches `channel.voice.eot_trigger_seconds` (default 1.0 s), a small
+Whisper-encoder ONNX classifier (pipecat-ai/smart-turn-v3, BSD-2, ~8.7 MB,
+downloaded into `~/.openjarvis/models/` on first use) judges the trailing
+eight seconds of audio — grammar, intonation, pace — in tens of milliseconds
+on CPU. In the default `eot_mode = "hold"` the model can only *delay* a
+commit: pauses it judges incomplete stay open, re-evaluated as they grow
+(`eot_reeval_seconds`) and capped by `eot_max_seconds` (default 4 s), while
+the historical `silence_seconds` budget remains the floor — behavior is
+never worse than plain silence endpointing. `eot_mode = "commit"`
+additionally lets a "complete" verdict end the turn early, but never on a
+single verdict: it must persist across one re-evaluation, because speakers
+pause after clauses that merely sound finished. Two measurement fixes
+compound the gain — frames in the 0.6×–1× `silence_threshold` hysteresis
+band (trailing syllables, unvoiced consonants) no longer count as pause
+time, and the conservative trigger floor accounts for the model's
+English-prosody training misreading French accentual-group pitch drops as
+end-of-turn. Set `eot_enabled = false` to fall back to the fixed silence
+budget, which also applies automatically when the model is unavailable or
+fails mid-turn.
+
 **Coder voice queue and task controls.** Hydro stores approved voice Coder
 requests individually in a persistent FIFO queue and returns to conversation
 after dispatch. One explicit confirmation normally covers preparation and

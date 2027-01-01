@@ -51,6 +51,7 @@ necessarily this Echo checkout or its Hydro additions.
 |---|---|
 | **Wake word** | `Hydro`, detected locally with livekit-wakeword (ONNX) |
 | **Ears** | sherpa-onnx Parakeet TDT transcription on CPU (Faster-Whisper as alternative) |
+| **Turn detection** | Smart Turn semantic end-of-turn detection (local ONNX) — mid-sentence pauses are held open instead of cutting you off; falls back to a fixed silence budget |
 | **Brain** | Configurable language model and tool-calling agent; a local-only configuration can use ordered `fallback_models` and idle preloading |
 | **Voice** | Kyutai Pocket TTS on CPU, per-sentence streaming with lookahead — the next sentence is synthesized while the current one plays |
 | **Hands** | Whitelisted tools (file/git reads, web search, memory, knowledge, PDF, speech) plus voice-confirmed delegation gates — see below |

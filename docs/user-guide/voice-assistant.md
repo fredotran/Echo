@@ -10,7 +10,7 @@ TTS backend. The default assistant name is **Hydro**.
 ```text
 microphone (16 kHz)
   → wake word detection (livekit-wakeword, local ONNX)
-  → utterance capture until silence
+  → utterance capture with semantic end-of-turn detection (Smart Turn, local ONNX)
   → sherpa-onnx Parakeet / Faster-Whisper transcription (local)
   → JarvisSystem / agent / sessions / memory
   → LLM reply streamed sentence by sentence
@@ -185,6 +185,18 @@ assistant_name = "Hydro"
 wake_model_path = "~/.openjarvis/wake_words/hydro.onnx"
 wake_threshold = 0.5        # raise toward 0.7 if false activations occur
 silence_seconds = 1.2       # trailing silence that ends your turn
+eot_enabled = true          # semantic end-of-turn detection (Smart Turn ONNX);
+                            # false falls back to the fixed silence budget
+eot_mode = "hold"           # "hold": the model only holds incomplete pauses
+                            # open — the silence budget still decides;
+                            # "commit" also lets a persistent complete
+                            # verdict end the turn early
+eot_threshold = 0.7         # probability at or above which a pause is
+                            # judged end-of-turn
+eot_trigger_seconds = 1.0   # pause length before the first evaluation —
+                            # effectively the commit floor
+eot_max_seconds = 4.0       # hard cap on a pause the model holds open
+eot_reeval_seconds = 0.5    # pause growth between re-evaluations
 follow_up_seconds = 15.0    # reply window without repeating the wake word
 startup_timeout_seconds = 8.0
 max_utterance_seconds = 30.0
@@ -340,6 +352,31 @@ text channels.
   goes through the normal TTS voice and can be cut short like any reply;
   there is no follow-up window or "Yes, sir?" ack after it — the loop just
   returns to listening for the command.
+- **End-of-turn detection.** Energy endpointing cannot tell a mid-sentence
+  pause from a finished turn — it either cuts you off mid-thought or makes
+  you wait through a fixed silence budget. With `eot_enabled` (the default),
+  once a pause reaches `eot_trigger_seconds` the Smart Turn v3.2 classifier
+  (pipecat-ai, BSD-2 — a small Whisper-encoder ONNX model, ~8.7 MB,
+  downloaded into `~/.openjarvis/models/` on first use and warmed up in the
+  background at startup) judges the trailing eight seconds of audio —
+  grammar, intonation, pace — in tens of milliseconds on CPU. In the default
+  `eot_mode = "hold"` the fixed `silence_seconds` budget still decides when
+  a pause can end the turn, but a pause the model judges *incomplete* is
+  held open and re-evaluated as it grows (every `eot_reeval_seconds`) until
+  `eot_max_seconds` caps the wait — so the worst case is never worse than
+  plain silence endpointing. `eot_mode = "commit"` additionally lets a
+  "complete" verdict end the turn early; because speakers pause after
+  clauses that merely sound finished and the model cannot read intent, a
+  single verdict never commits — it must persist across one re-evaluation.
+  The model was trained mostly on English prosody: in languages like French
+  every accentual group ends with a pitch drop it confidently mistakes for
+  end-of-turn, so keep `eot_trigger_seconds` at or above the silence budget
+  you would otherwise have used. When the model is disabled, unavailable or
+  fails mid-turn, the historical fixed budget applies. The silence
+  measurement itself uses a hysteresis band: frames between 0.6× and 1×
+  `silence_threshold` — trailing syllables and unvoiced consonants — neither
+  reset nor grow the pause counter, so measured pauses track perceptual
+  ones instead of starting early.
 - **No self-triggering.** While Hydro speaks, the microphone is owned by the
   barge-in listener and frames captured during playback are discarded by
   timestamp, so the assistant cannot answer its own voice. The same gating
