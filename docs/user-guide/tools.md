@@ -384,6 +384,8 @@ print(result.metadata)  # {"path": "/home/user/projects/README.md", "size_bytes"
 
 Searches the web and returns a result summary. Useful for queries that need current information. When the query is or contains a URL, the page is fetched and extracted directly instead of searching.
 
+Results are always wrapped in untrusted-content markers — deterministically, not only when the injection scanner fires — because snippets are attacker-influenced text (SEO injection), exactly like page content.
+
 **Parameters:**
 
 | Parameter | Type   | Required | Description                              |

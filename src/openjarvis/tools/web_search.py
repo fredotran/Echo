@@ -94,6 +94,36 @@ class _WebSearchEngineError(RuntimeError):
     """An engine failed in a way that should be reported, not swallowed."""
 
 
+# Fixed strings generated internally — exempting them from the fence is safe
+# because an exact-match exemption leaves no room for attacker-controlled
+# content: anything an attacker adds makes the match fail.
+_BENIGN_FIXED_CONTENTS = frozenset({
+    "No results found.",
+    "No content found at URL.",
+})
+
+
+def _fence_untrusted(result: ToolResult) -> ToolResult:
+    """Wrap externally-sourced content in the untrusted-data fence."""
+    if not result.success:
+        return result
+    stripped = result.content.strip()
+    if not stripped or stripped in _BENIGN_FIXED_CONTENTS:
+        return result
+    if result.content.startswith("[UNTRUSTED"):
+        return result  # never double-fence
+    kind = (
+        "WEB PAGE CONTENT"
+        if result.metadata.get("mode") == "fetch"
+        else "WEB SEARCH RESULTS"
+    )
+    from dataclasses import replace
+
+    from openjarvis.tools._web_extract import wrap_untrusted_content
+
+    return replace(result, content=wrap_untrusted_content(result.content, kind=kind))
+
+
 @ToolRegistry.register("web_search")
 class WebSearchTool(BaseTool):
     """Search the web; DuckDuckGo scraping is the terminal fallback."""
@@ -605,6 +635,17 @@ class WebSearchTool(BaseTool):
         return formatted
 
     def execute(self, **params: Any) -> ToolResult:
+        """Search (or fetch) and return externally-sourced text.
+
+        Every successful result carrying content is fenced as untrusted —
+        deterministically, at this single enforcement point, so that no
+        current or future engine backend can bypass it. Search snippets are
+        attacker-influenced (SEO injection is a real technique) exactly like
+        page content is.
+        """
+        return _fence_untrusted(self._execute_inner(**params))
+
+    def _execute_inner(self, **params: Any) -> ToolResult:
         query = params.get("query", "")
         if not query:
             return ToolResult(

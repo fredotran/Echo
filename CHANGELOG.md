@@ -22,6 +22,13 @@ wrapped in untrusted-content markers (page text is a prompt-injection
 surface), the tool is inventoried as `network:fetch` and added to the
 taint sink policy alongside `web_search` and `http_request`.
 
+**Search results fenced as untrusted data.** `web_search` output — snippets
+and the URL-fetch mode alike — is now deterministically wrapped in
+untrusted-content markers, the same fence `web_fetch` applies. Snippets are
+attacker-influenced text (SEO injection) exactly like page content, and the
+guarantee no longer depends on the heuristic injection scanner firing.
+Fixed internal strings ("No results found.") and errors stay unwrapped.
+
 **Spoken measurements in full.** `speakable_text` now expands English
 measurement abbreviations when they follow a quantity — "2 tbsp" is read
 "2 tablespoons", "350°F" "350 degrees Fahrenheit", ounces, grams,
